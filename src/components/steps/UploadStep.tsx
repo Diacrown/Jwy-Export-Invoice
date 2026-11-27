@@ -1,5 +1,7 @@
 /** Step 1 — pick or drop the SDJ-JB packing list (only its "Packing List" sheet
- *  is read), plus, optionally, the Main WS tab of the Main File. */
+ *  is read), plus, optionally, the Main File: the Invoice Feed tab built by
+ *  apps-script/InvoiceFeed.gs (or the raw Main WS tab). The feed alone can
+ *  start an invoice. */
 import { useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, CircleDot, FileSpreadsheet, Sheet, Trash2, UploadCloud, WandSparkles } from "lucide-react";
@@ -7,7 +9,7 @@ import type { MainWsSummary } from "../../lib/mainws";
 import { Callout, Card, Spinner, plural } from "../ui";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-/** The whole Main File as .xlsx is big; the Main WS CSV is a few MB. */
+/** The whole Main File as .xlsx is big; the Invoice Feed CSV is a few KB, Main WS a few MB. */
 export const MAX_MAIN_BYTES = 60 * 1024 * 1024;
 const ACCEPT = /\.(xls|xlsx)$/i;
 const ACCEPT_MAIN = /\.(csv|xlsx|xls)$/i;
@@ -92,7 +94,8 @@ export function UploadStep(props: {
         )}
       </Card>
 
-      <Card icon={Sheet} title="Main File" desc="Optional. Fills certificate numbers, centre-stone colour & clarity, and suggests the buyer.">
+      <Card icon={Sheet} title="Main File"
+            desc={<>Optional. The <strong>Invoice Feed</strong> from the Main File fills certificate numbers, centre-stone colour &amp; clarity and the buyer — and can start an invoice on its own when Swan&apos;s packing list isn&apos;t in yet.</>}>
         {!mainFile ? (
           <div
             className={clsx("dropzone compact", { drag: dragMain })}
@@ -105,8 +108,8 @@ export function UploadStep(props: {
           >
             <div className="dropzone-icon"><UploadCloud size={20} /></div>
             <div>
-              <div className="dropzone-title">Drop the Main WS download, or <u>browse</u></div>
-              <div className="hint-small">.csv of the Main WS tab (quickest), or the whole Main File as .xlsx</div>
+              <div className="dropzone-title">Drop the Invoice Feed download, or <u>browse</u></div>
+              <div className="hint-small">.csv of the Invoice Feed tab (or of Main WS, to fill certificates only), or the whole Main File as .xlsx</div>
             </div>
             <input ref={mainRef} type="file" accept=".csv,.xlsx,.xls"
                    onChange={(e) => { addMain(e.target.files); e.target.value = ""; }} />
@@ -132,15 +135,19 @@ export function UploadStep(props: {
         )}
         {!mainFile && (
           <ol className="howto">
-            <li>Open the <strong>Main File</strong> in Google Sheets and click the <strong>Main WS</strong> tab.</li>
-            <li><strong>File → Download → Comma-separated values (.csv)</strong>. This saves just that tab.</li>
-            <li>Drop the downloaded file here. Download it again for each shipment, so new certificates are in it.</li>
+            <li>In the <strong>Main File</strong>, open <strong>DIACROWN → Invoice feed…</strong> (no menu? the admin installs it once from <code>apps-script/</code>).</li>
+            <li>Paste the job numbers from Swan&apos;s packing list (Cust PO), or select the rows, or filter — then <strong>Build Invoice Feed</strong> and <strong>Download .csv</strong>.</li>
+            <li>Drop the file here. With no packing list, the feed alone starts the invoice and you type each gross weight.</li>
           </ol>
         )}
         {mainSummary && (
           <div style={{ marginTop: 12 }}>
-            <Callout tone={mainSummary.matched ? "ok" : "warn"} title={`Found ${mainSummary.matched} of ${plural(mainSummary.matched + mainSummary.unmatched.length, "piece")} in Main WS`}>
+            <Callout tone={mainSummary.matched ? "ok" : "warn"}
+                     title={mainSummary.feed && !mainSummary.feed.withPackingList
+                       ? `${plural(mainSummary.feed.added, "piece")} from the Invoice Feed`
+                       : `Found ${mainSummary.matched} of ${plural(mainSummary.matched + mainSummary.unmatched.length, "piece")} in the ${mainSummary.feed ? "Invoice Feed" : "Main WS"}`}>
               Filled {plural(mainSummary.certificates, "certificate")} and {plural(mainSummary.grades, "grade")}.
+              {mainSummary.feed?.withPackingList && mainSummary.feed.added > 0 && <> {plural(mainSummary.feed.added, "feed piece")} not on the packing list {mainSummary.feed.added === 1 ? "was" : "were"} added unticked.</>}
               {mainSummary.toCheck > 0 && <> {plural(mainSummary.toCheck, "piece")} {mainSummary.toCheck === 1 ? "has" : "have"} a note on the Pieces step.</>}
             </Callout>
           </div>
@@ -162,12 +169,13 @@ export function UploadStep(props: {
             <li><Check size={15} />Gross and net weight</li>
             <li><Check size={15} />Stone pieces and carats per shape, incl. colour stones</li>
             <li><Check size={15} />Labour ₹/g, region and product category</li>
-            <li><Check size={15} />From the Main File: certificate, centre-stone grade, ship-to account</li>
+            <li><Check size={15} />From the Main File: certificate, centre-stone grade, ship-to account — and from the Invoice Feed, the pieces themselves (style, KT, colour, stones)</li>
           </ul>
         </Card>
         <Card title="You fill in next">
           <ul className="ticks todo">
             <li><CircleDot size={15} />USD/ct for each stone row, plus any certificate or grade the Main File lacks</li>
+            <li><CircleDot size={15} />Gross weight of pieces taken from the Main File (Main WS has no weights)</li>
             <li><CircleDot size={15} />Invoice no., buyer and bank</li>
             <li><CircleDot size={15} />Gold rate, purchase invoice and exchange rates</li>
             <li><CircleDot size={15} />Package weight and any freight or discount</li>

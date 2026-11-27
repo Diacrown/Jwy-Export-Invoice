@@ -116,6 +116,9 @@ export function missingRates(p: Piece): number {
   return p.diamonds.filter((d) => d.pcs > 0 && !d.rate_usd_per_ct).length;
 }
 
+/** Pieces built from the Main File have no weight until the clerk types it (V17). */
+export const missingWeight = (p: Piece) => !p.gross_wt.gt(0);
+
 /** "18" → "18K", "18-PD" → "18K PD". */
 export const ktLabel = (kt: string) => kt.replace("-PD", "K PD").replace(/^(\d+)$/, "$1K");
 

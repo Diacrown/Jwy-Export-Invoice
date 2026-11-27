@@ -381,6 +381,11 @@ td .row-actions { display: flex; gap: 4px; justify-content: flex-end; }
 .mainws .src { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--navy-700); }
 .mainws.miss { background: var(--surface-2); color: var(--ink-3); }
 .mainws + .callout { margin-bottom: 12px; }
+/* weights typed for a piece built from the Main File's Invoice Feed */
+.piece-weights { margin-bottom: 14px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-2); }
+.piece-weights-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.piece-weights input.need { border-color: var(--warn-line); background: var(--warn-bg); }
+.piece-weights input.need:focus { border-color: var(--navy-600); background: var(--surface); }
 .callout ul.notes { margin: 4px 0 0; padding-left: 18px; }
 td input.from-main { background: var(--navy-50); }
 

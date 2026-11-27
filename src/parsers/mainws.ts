@@ -1,24 +1,72 @@
-/** Reads the Main File's "Main WS" tab — downloaded from Google Sheets as CSV
- *  (File → Download → Comma-separated values, which saves just that tab) or
- *  the whole Main File as .xlsx. Columns are found by their header text. */
+/** Reads the Main File — either the "Invoice Feed" tab built by
+ *  apps-script/InvoiceFeed.gs (one shipment, already cleaned) or the raw
+ *  "Main WS" tab. Downloaded from Google Sheets as CSV (File → Download →
+ *  Comma-separated values saves just the open tab) or the whole Main File as
+ *  .xlsx. Columns are found by their header text. */
 import * as XLSX from "xlsx";
 import type { MainWsRow } from "../types";
 
 export const MAIN_WS_SHEET = "Main WS";
+export const FEED_SHEET = "Invoice Feed";
 
-const h = (s: unknown) => String(s ?? "").toLowerCase().replace(/\s+/g, " ").replace(/[.:]+$/, "").trim();
+const h = (s: unknown) => String(s ?? "").replace(/^﻿/, "").toLowerCase().replace(/\s+/g, " ").replace(/[.:]+$/, "").trim();
 
-function findHeader(grid: string[][]): number {
+function findHeader(grid: string[][]): { row: number; feed: boolean } | null {
   for (let r = 0; r < Math.min(grid.length, 15); r++) {
     const cells = grid[r].map(h);
-    if (cells.includes("jobno") && cells.includes("itemno")) return r;
+    if (cells.includes("job no") && cells.includes("style no") && cells.includes("main ws row")) return { row: r, feed: true };
+    if (cells.includes("jobno") && cells.includes("itemno")) return { row: r, feed: false };
   }
-  return -1;
+  return null;
+}
+
+/** Invoice Feed rows (FEED_HEADERS in the script). The clerk may have edited
+ *  the tab before downloading — a Centre Cert they kept wins over All Certs. */
+function feedRowsFromGrid(grid: string[][], hr: number): MainWsRow[] {
+  const head = grid[hr].map(h);
+  const at = (name: string) => head.indexOf(name);
+  const col = {
+    job: at("job no"), style: at("style no"), customer: at("customer"), ship_to: at("ship to"), region: at("region"),
+    item: at("item"), size: at("size"), qty: at("qty"), kt: at("kt"), colour: at("colour"), stone_type: at("stone type"),
+    centre: at("centre stones"), centre_shape: at("centre shape"), centre_grade: at("centre grade"), centre_cert: at("centre cert"),
+    side: at("side stones"), all_certs: at("all certs"), gross: at("gross wt"), net: at("net wt"),
+    stone_details: at("stone details"), stone_source: at("stone source"), status: at("status"), vendor: at("vendor"),
+    qc: at("qc pass date"), ship: at("ship date"), remarks: at("remarks"), main_row: at("main ws row"),
+  };
+  const out: MainWsRow[] = [];
+  for (let r = hr + 1; r < grid.length; r++) {
+    const c = grid[r];
+    if (!c) continue;
+    const get = (i: number) => (i >= 0 ? String(c[i] ?? "").trim() : "");
+    const job = get(col.job);
+    const style = get(col.style);
+    if (!job && !style) continue;
+    const centreCert = get(col.centre_cert);
+    const remarks = get(col.remarks);
+    out.push({
+      row: Number.parseInt(get(col.main_row), 10) || r + 1,
+      customer: get(col.customer), loc: get(col.region), ship_to: get(col.ship_to),
+      job_no: job, item_no: style, style_code: "",
+      status: get(col.status), vendor: get(col.vendor), ship_date: get(col.ship),
+      centre: get(col.centre), side: get(col.side), mined_or_lab: get(col.stone_type),
+      shape_grade: [get(col.centre_shape), get(col.centre_grade)].filter(Boolean).join(" "),
+      cert_cells: centreCert ? [centreCert] : [get(col.all_certs)].filter(Boolean),
+      remark_cells: centreCert ? [] : [remarks].filter(Boolean),
+      feed: {
+        item: get(col.item), size: get(col.size), qty: get(col.qty), kt: get(col.kt), colour: get(col.colour),
+        centre_shape: get(col.centre_shape), side: get(col.side), gross_wt: get(col.gross), net_wt: get(col.net),
+        stone_details: get(col.stone_details), stone_source: get(col.stone_source), qc_date: get(col.qc), remarks,
+      },
+    });
+  }
+  return out;
 }
 
 function rowsFromGrid(grid: string[][]): MainWsRow[] | null {
-  const hr = findHeader(grid);
-  if (hr < 0) return null;
+  const found = findHeader(grid);
+  if (!found) return null;
+  if (found.feed) return feedRowsFromGrid(grid, found.row);
+  const hr = found.row;
   const head = grid[hr].map(h);
   const first = (...names: string[]) => {
     for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; }
@@ -81,20 +129,21 @@ export async function parseMainWs(file: Blob, fileName = (file as File).name ?? 
   } else {
     const buf = await file.arrayBuffer();
     const names = XLSX.read(buf, { type: "array", bookSheets: true }).SheetNames;
-    // The whole Main File is large; parse only Main WS when it's there.
-    const wanted = names.filter((n) => n.trim().toLowerCase() === MAIN_WS_SHEET.toLowerCase());
+    // The whole Main File is large; parse only the Invoice Feed (preferred) or Main WS.
+    const pick = (name: string) => names.filter((n) => n.trim().toLowerCase() === name.toLowerCase());
+    const wanted = pick(FEED_SHEET).length ? pick(FEED_SHEET) : pick(MAIN_WS_SHEET);
     const wb = XLSX.read(buf, { type: "array", ...(wanted.length ? { sheets: wanted } : {}) });
     grids = (wanted.length ? wanted : wb.SheetNames).map((n) => toGrid(wb.Sheets[n]));
   }
   for (const g of grids) {
     const rows = rowsFromGrid(g);
     if (rows) {
-      if (!rows.length) throw new Error(`${fileName} has the Main WS headings but no rows.`);
+      if (!rows.length) throw new Error(`${fileName} has the ${findHeader(g)?.feed ? FEED_SHEET : "Main WS"} headings but no rows.`);
       return rows;
     }
   }
   throw new Error(
-    `${fileName} doesn't look like the Main WS tab — expecting JobNo, ItemNo and Cert No. columns. ` +
-    "In Google Sheets open the Main File, go to the Main WS tab, then File → Download → Comma-separated values (.csv).",
+    `${fileName} doesn't look like the Invoice Feed or the Main WS tab — expecting Job No / JobNo and ItemNo columns. ` +
+    "In the Main File use DIACROWN → Invoice feed…, then download the Invoice Feed tab (File → Download → Comma-separated values).",
   );
 }

@@ -1,4 +1,4 @@
-/** V1–V16 validators. Ported from Python validators.py, extended for the
+/** V1–V17 validators. Ported from Python validators.py, extended for the
  *  rules recovered from the manual workbooks. */
 import Decimal from "decimal.js";
 import type {
@@ -173,6 +173,12 @@ export function runAll(ctx: Ctx): ValidationReport {
     Object.keys(dupes).length === 0 ? "No duplicate certificates"
       : `${Object.keys(dupes).length} cert(s) used on >1 piece`,
     Object.keys(dupes).length ? { duplicates: dupes } : undefined));
+
+  // V17 every piece has a gross weight (pieces from the Main File start at 0)
+  const noWeight = ctx.pieces.filter((p) => !p.gross_wt.gt(0)).map((p) => p.cust_style_no || p.stock_no);
+  F.push(finding("V17", "hard", noWeight.length === 0,
+    noWeight.length === 0 ? "Every piece has a gross weight"
+      : `No gross weight on ${noWeight.join(", ")} — type it on the Pieces step`, noWeight));
 
   // V16 standing config present
   if (ctx.settings) {

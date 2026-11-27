@@ -9,7 +9,8 @@ import { loadAppSettings, loadHsnTable, loadLaborRates } from "./storage/setting
 import { fetchAllBanks, fetchAllBuyers, fetchBank, fetchBuyer, lookupStone } from "./storage/lookups";
 import { parsePackingLists } from "./parsers/sj50";
 import { parseMainWs } from "./parsers/mainws";
-import { applyMainWs, suggestBuyer, type MainWsSummary } from "./lib/mainws";
+import { suggestBuyer, type MainWsSummary } from "./lib/mainws";
+import { applyMainFile, isFeed } from "./lib/mainfeed";
 import { groupPiecesIntoLots } from "./lib/grouping";
 import { computeLotTotals, defaultBaseGoldRate, grandTotalCf, grandTotalInr, pureGoldUsedGm, withGrossRounded, DEFAULT_BASE_GOLD_LOCK_RATIO } from "./lib/calculations";
 import { isBlocked, runAll } from "./lib/validators";
@@ -26,14 +27,14 @@ import { DetailsStep } from "./components/steps/DetailsStep";
 import { ReviewStep, type Ledger } from "./components/steps/ReviewStep";
 import { GenerateStep, type GenerateResult } from "./components/steps/GenerateStep";
 import {
-  STEPS, dec, initialForm, isNum, marketSuffix, missingRates, validateForm,
+  STEPS, dec, initialForm, isNum, marketSuffix, missingRates, missingWeight, validateForm,
   type FormErrors, type FormState, type Step,
 } from "./components/steps/form";
 
 const NO_ERRORS: FormErrors = {};
 
 const STEP_SUB: Record<Step, string> = {
-  upload: "Start with the packing list from Swan.",
+  upload: "Start with the packing list from Swan — the Main File's Invoice Feed fills certificates, or can start an invoice on its own.",
   pieces: "Choose the pieces for this invoice and price each stone row. Fields save when you leave them.",
   details: "Everything the packing list doesn't carry. Fields marked * are required.",
   review: "Check the totals and the validation before generating.",
@@ -128,6 +129,7 @@ function AppInner() {
   const included = useMemo(() => pieces.filter((p) => !excluded.has(p.stock_no)), [pieces, excluded]);
   const buyerHint = useMemo(() => (buyers.length ? suggestBuyer(included, buyers) : null), [included, buyers]);
   const ratesMissing = useMemo(() => included.reduce((a, p) => a + missingRates(p), 0), [included]);
+  const weightsMissing = useMemo(() => included.filter(missingWeight).length, [included]);
   // Base-lock rate: typed value, else gold rate × ratio (EXP535 139.395, EXP615 135.176).
   const lockRatio = settings?.base_gold_lock_ratio ?? DEFAULT_BASE_GOLD_LOCK_RATIO;
   const autoBaseRate = isNum(form.gold_rate_usd_per_troy_oz) ? defaultBaseGoldRate(new Decimal(form.gold_rate_usd_per_troy_oz), lockRatio) : null;
@@ -155,38 +157,64 @@ function AppInner() {
     return rows;
   }
 
-  /** Fill empty certificate / grade cells from Main WS; pick the buyer when every piece ships to one account. */
-  async function fillFromMain(ps: Piece[], file: File): Promise<Piece[]> {
+  /** Apply the Main File: fill empty certificate / grade cells, add Invoice Feed
+   *  pieces the packing list lacks (unticked), and pick the buyer when every
+   *  piece ships to one account. */
+  async function fillFromMain(ps: Piece[], file: File): Promise<{ pieces: Piece[]; off: string[] }> {
     const rows = await loadMainRows(file);
-    const { pieces: filled, summary } = applyMainWs(ps, rows);
+    if (!ps.length && !isFeed(rows)) {
+      throw new Error(`${file.name} is the whole Main WS tab, not one shipment. Add Swan's packing list, or build this shipment's `
+        + "Invoice Feed in the Main File (DIACROWN → Invoice feed…) and drop that instead.");
+    }
+    const { pieces: filled, offByDefault, summary } = applyMainFile(ps, rows);
     setMainSummary(summary);
     const bs = buyers.length ? buyers : await fetchAllBuyers().catch(() => [] as Buyer[]);
     if (!buyers.length) setBuyers(bs);
-    const hint = suggestBuyer(filled, bs);
+    const hint = suggestBuyer(filled.filter((p) => !offByDefault.includes(p.stock_no)), bs);
     if (hint?.unanimous && hint.buyer) {
       const id = hint.buyer.id;
       setForm((f) => (f.buyer_id ? f : { ...f, buyer_id: id }));
     }
-    toast.success("Main File matched",
-      `${summary.matched} of ${plural(ps.length, "piece")} found · ${plural(summary.certificates, "certificate")} and ${plural(summary.grades, "grade")} filled.`);
-    return filled;
+    const fed = summary.feed;
+    if (fed && !fed.withPackingList) {
+      toast.success("Invoice Feed read", `${plural(fed.added, "piece")} from the Main File · ${plural(summary.certificates, "certificate")} filled. Type each gross weight and the rates.`);
+    } else {
+      toast.success("Main File matched",
+        `${summary.matched} of ${plural(ps.filter((p) => !p.from_main_file).length, "piece")} found · ${plural(summary.certificates, "certificate")} and ${plural(summary.grades, "grade")} filled.`);
+      if (fed?.added) toast.info("Extra pieces in the feed", `${plural(fed.added, "piece")} in the Invoice Feed ${fed.added === 1 ? "isn't" : "aren't"} on the packing list — added unticked at the end of the Pieces step.`);
+    }
+    if (fed?.skipped.length) toast.info("Not added from the feed", fed.skipped.slice(0, 3).join(" ") + (fed.skipped.length > 3 ? ` (+${fed.skipped.length - 3} more)` : ""));
+    return { pieces: filled, off: offByDefault };
   }
 
   async function onParse() {
-    if (!packFiles.length || tooBig) return;
+    if ((!packFiles.length && !mainFile) || tooBig) return;
     setParseBusy(true);
     try {
-      const { pieces: parsed, duplicates } = await parsePackingLists(packFiles.map((f) => ({ file: f, name: f.name })));
-      toast.success("Packing list read", `${plural(parsed.length, "piece")} from ${plural(packFiles.length, "file")}.`);
-      if (duplicates.length) toast.info("Duplicates skipped", `${plural(duplicates.length, "stock no.", "stock nos.")} appeared twice: ${duplicates.slice(0, 5).join(", ")}${duplicates.length > 5 ? "…" : ""}`);
-      let ps = parsed;
-      if (mainFile) {
-        try { ps = await fillFromMain(parsed, mainFile); }
-        catch (e) { setMainSummary(null); errToast(e, "Couldn't read the Main File — carrying on without it"); }
+      let parsed: Piece[] = [];
+      if (packFiles.length) {
+        const res = await parsePackingLists(packFiles.map((f) => ({ file: f, name: f.name })));
+        parsed = res.pieces;
+        toast.success("Packing list read", `${plural(parsed.length, "piece")} from ${plural(packFiles.length, "file")}.`);
+        if (res.duplicates.length) toast.info("Duplicates skipped", `${plural(res.duplicates.length, "stock no.", "stock nos.")} appeared twice: ${res.duplicates.slice(0, 5).join(", ")}${res.duplicates.length > 5 ? "…" : ""}`);
       }
-      setPieces(ps); setExcluded(new Set()); invalidate(); setPieceVersion((v) => v + 1);
-      const noLabour = ps.filter((p) => !p.labour_rate_inr_per_gm).length;
-      if (noLabour) toast.info("Labour from Settings", `${plural(noLabour, "piece")} had no Labour value on the sheet — the Settings rate for its KT is used.`);
+      let ps = parsed;
+      let off: string[] = [];
+      if (mainFile) {
+        try { ({ pieces: ps, off } = await fillFromMain(parsed, mainFile)); }
+        catch (e) {
+          if (!packFiles.length) throw e;   // the feed was the only input
+          setMainSummary(null); errToast(e, "Couldn't read the Main File — carrying on without it");
+        }
+      }
+      if (!ps.length) throw new Error("No pieces could be built from the files — see the notes above.");
+      setPieces(ps); setExcluded(new Set(off)); invalidate(); setPieceVersion((v) => v + 1);
+      const noLabour = ps.filter((p) => !p.labour_rate_inr_per_gm && !off.includes(p.stock_no)).length;
+      if (noLabour) {
+        toast.info("Labour from Settings", packFiles.length
+          ? `${plural(noLabour, "piece")} had no Labour value on the sheet — the Settings rate for its KT is used.`
+          : "The Main File has no labour rate — the Settings rate for each KT is used. Type a rate on a piece to change it.");
+      }
       go("pieces");
     } catch (e) {
       errToast(e, "Couldn't read the file");
@@ -200,8 +228,9 @@ function AppInner() {
     if (!mainFile || !pieces.length) return;
     setMainBusy(true);
     try {
-      const filled = await fillFromMain(pieces, mainFile);
+      const { pieces: filled, off } = await fillFromMain(pieces, mainFile);
       setPieces(filled); invalidate(); setPieceVersion((v) => v + 1);
+      if (off.length) setExcluded((prev) => new Set([...prev, ...off]));
       go("pieces");
     } catch (e) {
       errToast(e, "Couldn't read the Main File");
@@ -274,6 +303,16 @@ function AppInner() {
         fixed_addon_usd: addon === undefined ? p.fixed_addon_usd : addon,
       };
     });
+  }
+  /** Weights / labour typed for a piece built from the Main File. Blank net = gross − stones ÷ 5. */
+  function updatePieceWeights(stock: string, patch: { gross_wt?: string; net_wt?: string; labour?: string }) {
+    const pos = (v: string) => (isNum(v) && Number(v) > 0 ? new Decimal(v.trim()) : null);
+    patchPiece(stock, (p) => ({
+      ...p,
+      gross_wt: patch.gross_wt === undefined ? p.gross_wt : pos(patch.gross_wt) ?? new Decimal(0),
+      net_wt_raw: patch.net_wt === undefined ? p.net_wt_raw : pos(patch.net_wt),
+      labour_rate_inr_per_gm: patch.labour === undefined ? p.labour_rate_inr_per_gm : pos(patch.labour),
+    }));
   }
   function toggleInclude(stock: string, on: boolean) {
     setExcluded((prev) => { const n = new Set(prev); if (on) n.delete(stock); else n.add(stock); return n; });
@@ -449,9 +488,11 @@ function AppInner() {
     switch (key) {
       case "upload": return { key, label, done: pieces.length > 0, enabled: true,
         meta: pieces.length ? plural(packFiles.length || 1, "file") : "Packing list" };
-      case "pieces": return { key, label, done: included.length > 0 && ratesMissing === 0, enabled: pieces.length > 0,
-        meta: pieces.length ? (ratesMissing ? `${plural(ratesMissing, "rate")} missing` : `${included.length} of ${pieces.length}`) : "Rates & certs",
-        warn: pieces.length > 0 && ratesMissing > 0 };
+      case "pieces": return { key, label, done: included.length > 0 && ratesMissing === 0 && weightsMissing === 0, enabled: pieces.length > 0,
+        meta: pieces.length
+          ? (weightsMissing ? `${plural(weightsMissing, "weight")} missing` : ratesMissing ? `${plural(ratesMissing, "rate")} missing` : `${included.length} of ${pieces.length}`)
+          : "Rates & certs",
+        warn: pieces.length > 0 && (ratesMissing > 0 || weightsMissing > 0) };
       case "details": {
         const n = Object.keys(liveFormErrors).length;
         return { key, label, done: n === 0, enabled: pieces.length > 0, meta: n ? `${n} to fill` : "Complete" };
@@ -469,7 +510,7 @@ function AppInner() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (!((e.ctrlKey || e.metaKey) && e.key === "Enter") || view !== "wizard") return;
-      if (step === "upload" && packFiles.length && !parseBusy) { e.preventDefault(); onParse(); }
+      if (step === "upload" && (packFiles.length || mainFile) && !parseBusy) { e.preventDefault(); onParse(); }
       else if (step === "pieces" && included.length) { e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); go("details"); }
       else if (step === "details" && !previewBusy) { e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); doPreview(); }
       else if (step === "review" && report && !blocked) { e.preventDefault(); go("generate"); }
@@ -544,19 +585,22 @@ function AppInner() {
   const ratesStat = pieces.length > 0 && (ratesMissing
     ? <Stat tone="warn" label={ratesMissing === 1 ? "rate missing" : "rates missing"} value={ratesMissing} />
     : <Stat tone="ok" label="all rates in" value="✓" />);
+  const weightsStat = weightsMissing > 0 && <Stat tone="warn" label={weightsMissing === 1 ? "weight missing" : "weights missing"} value={weightsMissing} />;
 
   let actionBar: React.ReactNode = null;
   if (step === "upload") {
     actionBar = (
-      <ActionBar stats={packFiles.length ? <Stat label={packFiles.length === 1 ? "file selected" : "files selected"} value={packFiles.length} /> : <span>Pick the SDJ-JB file to start</span>}>
-        <button className="btn primary" disabled={!packFiles.length || parseBusy || tooBig} onClick={onParse}>
-          {parseBusy ? <><Spinner /> Reading…</> : <><FileSearch size={16} /> Read packing list <Kbd /></>}
+      <ActionBar stats={packFiles.length || mainFile
+        ? <Stat label={packFiles.length + (mainFile ? 1 : 0) === 1 ? "file selected" : "files selected"} value={packFiles.length + (mainFile ? 1 : 0)} />
+        : <span>Pick the SDJ-JB file (or the Invoice Feed) to start</span>}>
+        <button className="btn primary" disabled={(!packFiles.length && !mainFile) || parseBusy || tooBig} onClick={onParse}>
+          {parseBusy ? <><Spinner /> Reading…</> : <><FileSearch size={16} /> {packFiles.length ? "Read packing list" : "Read Invoice Feed"} <Kbd /></>}
         </button>
       </ActionBar>
     );
   } else if (step === "pieces") {
     actionBar = (
-      <ActionBar stats={<>{piecesStat}{ratesStat}</>}>
+      <ActionBar stats={<>{piecesStat}{weightsStat}{ratesStat}</>}>
         {back}
         <button className="btn primary" onClick={() => go("details")} disabled={!included.length}>Continue <ArrowRight size={16} /> <Kbd /></button>
       </ActionBar>
@@ -636,7 +680,7 @@ function AppInner() {
                   settings={settings} baseRate={baseRate} laborRates={laborRates} roundAr={form.round_base_lock_2dp}
                   toggleInclude={toggleInclude} setAllIncluded={setAllIncluded}
                   updateDiamond={updateDiamond} splitDiamond={splitDiamond} removeDiamond={removeDiamond}
-                  onCertBlur={onCertBlur} updatePieceTuning={updatePieceTuning}
+                  onCertBlur={onCertBlur} updatePieceTuning={updatePieceTuning} updatePieceWeights={updatePieceWeights}
                 />
               )}
               {step === "details" && (

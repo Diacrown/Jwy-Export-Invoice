@@ -173,6 +173,14 @@ export interface MainWsSummary {
   grades: number;
   /** Pieces where a certificate or grade was found but not written in. */
   toCheck: number;
+  /** Set when the download was the Invoice Feed (lib/mainfeed.ts). */
+  feed?: {
+    /** Pieces built from feed rows (all of them when there's no packing list). */
+    added: number;
+    /** Feed rows that couldn't become a piece, with the reason. */
+    skipped: string[];
+    withPackingList: boolean;
+  };
 }
 
 /** Look every piece up in Main WS and fill EMPTY certificate / grade cells on

@@ -94,6 +94,9 @@ export interface Piece {
   /** What the Main File's "Main WS" row says about this piece. undefined = no
    *  main file loaded; `found: false` = loaded but no row for this piece. */
   main_ws?: MainWsMatch;
+  /** Built from the Main File's Invoice Feed, not Swan's packing list: the
+   *  weights are typed by hand and the stone rows come from Main WS. */
+  from_main_file?: boolean;
 }
 
 /** One row of the Main File's "Main WS" production tracker (only the columns
@@ -120,6 +123,25 @@ export interface MainWsRow {
   /** Every "Cert No." cell, then every "Remarks" cell (certificates turn up in both). */
   cert_cells: string[];
   remark_cells: string[];
+  /** Only on rows of the "Invoice Feed" tab built by apps-script/InvoiceFeed.gs. */
+  feed?: MainFeedRow;
+}
+
+/** The extra columns of an Invoice Feed row — text as it is in the sheet. */
+export interface MainFeedRow {
+  item: string;          // "RING"
+  size: string;          // "M(UK)"
+  qty: string;
+  kt: string;            // "18K", "18K-PD"
+  colour: string;        // "Y", "Y-W"
+  centre_shape: string;  // "Marquise"
+  side: string;          // "4/0.26 4/0.47"
+  gross_wt: string;      // typed in the sheet, or blank
+  net_wt: string;
+  stone_details: string;
+  stone_source: string;
+  qc_date: string;
+  remarks: string;
 }
 
 export interface MainWsMatch {

@@ -1,4 +1,4 @@
-/** Step 4 — totals, lots, per-piece MFG breakdown and the V1–V16 checks. */
+/** Step 4 — totals, lots, per-piece MFG breakdown and the V1–V17 checks. */
 import { useState } from "react";
 import type Decimal from "decimal.js";
 import {
@@ -172,7 +172,7 @@ export function ReviewStep(props: {
         <section className="card">
           <details className="more" style={{ borderTop: 0 }} open={showPassed} onToggle={(e) => setShowPassed((e.target as HTMLDetailsElement).open)}>
             <summary><ChevronRight size={16} className="chev" /><ShieldCheck size={15} /> {plural(passed.length, "check")} passed
-              <span className="summary-meta">V1–V16</span></summary>
+              <span className="summary-meta">V1–V17</span></summary>
             {showPassed && <div className="checks" style={{ paddingBottom: 6 }}>{passed.map((f) => <CheckRow key={f.code} f={f} />)}</div>}
           </details>
         </section>

@@ -18,10 +18,16 @@ stones ("Col Stn"), **Labour ₹/g**, **Region** (M/B/S, display only) and a
 product **Category** ("Lab Studded", "Semi-Mined", "Mount", "Gemstone Semi"…).
 Older `SJ-50 DCJ … pcs.xls` files still parse (with or without Stock No.).
 
-**Optional second input: the Main File's "Main WS" tab** (the production
-tracker in Google Sheets; the clerk downloads the tab as .csv). It fills certificate
-numbers and centre-stone colour/clarity and shows each piece's ship-to
-account. It has no USD/ct rates, no CVD/HPHT and no invoice-level figures.
+**Optional second input: the Main File** (the production tracker in Google
+Sheets). Best as the **Invoice Feed** tab that `apps-script/InvoiceFeed.gs`
+builds for one shipment (DIACROWN menu → paste job nos / select rows / filter →
+download .csv); the raw "Main WS" tab as .csv still works for filling only.
+It fills certificate numbers and centre-stone colour/clarity and shows each
+piece's ship-to account. With no packing list, the feed alone starts an
+invoice — each feed row becomes a piece (KT, colour, item, stone type, centre /
+side stones, cert, grade) and the clerk types the gross weight. Main WS has no
+weights (its Nt Wt column is empty), no labour, no USD/ct rates, no CVD/HPHT
+and no invoice-level figures.
 
 Typed by the clerk in the app: USD-per-ct per studding row, any certificate /
 grade the Main File lacks (stones register autofills repeats), buyer, bank,
@@ -56,12 +62,13 @@ src/
     mappings.ts              SJ-50 → invoice value lookups (KT, colour, category)
     calculations.ts          all §5 formulas, numbered to match docs/01-*.md
     grouping.ts              pieces → lots by (KT, Color, JewelleryType)
-    validators.ts            V1–V16 as pure functions
+    validators.ts            V1–V17 as pure functions
     mainws.ts                Main WS lookup: match by job, normalise certs/grades, split centre stone, buyer hint
+    mainfeed.ts              Invoice Feed rows → pieces; merge with the packing list (extras unticked)
   parsers/
     sj50.ts                  SheetJS SJ-50 reader with shape auto-detection
     sdjjb.ts                 SDJ-JB vendor-invoice reader (labour rate)
-    mainws.ts                Main WS .csv / Main File .xlsx reader (columns found by heading)
+    mainws.ts                Invoice Feed / Main WS .csv / Main File .xlsx reader (columns found by heading)
   generators/
     xlsx.ts                  ExcelJS workbook writer — biggest known gap lives here
   storage/
@@ -83,6 +90,7 @@ docs/
   01-workflow-analysis.md    business problem, formulas, HSN rules
   02-gaps-and-build-spec.md  what's decided, what's open
   03-handoff-2026-11-23.md   the latest handoff brief (read this second)
+apps-script/                 InvoiceFeed.gs (sidebar HTML inside) — paste over Code.gs in the Main File (README inside)
 scripts/local-run.ts         node runner: parse → compute → write xlsx, optional diff vs a manual workbook
 tests/                       node:test suites + helpers that read the real sample workbooks
 supabase/migrations/         run after schema.sql; 2026-11-23 adds the recovered business rules
@@ -100,7 +108,8 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 32 tests (15 are the Main WS lookup, on made-up rows). Reconciled to the cent against three manual
+- `npm test` — 57 tests (15 Main WS lookup + 25 Invoice Feed, incl. the Apps
+  Script run in a node sandbox — all on made-up rows). Reconciled to the cent against three manual
   invoices: **EXP535** (C&F 9296.84), **EXP546**, and **EXP615** — the
   newest (29.10.2026), with AR derived from the gold rate and labour from the
   sheet, no hand values replayed. SDJ-JB-058's Packing List parses to 12
@@ -137,6 +146,7 @@ Verified:
 | Certificate prints as **IGI-LG830606356**; Main WS has "IGI 830606356" in Remarks or "LG…" in Cert No.; grade prints **D-VS1** (Main WS "Oval D/VS1") | EXP615 lot 1 = Main WS, all 5 |
 | A fancy centre stone shares Swan's row with its same-shape side stones; the manual splits it (MARQUISE 5/5.03 → 1/4.56 certified + 4/0.47) | EXP615 B00797, B00803 |
 | Main WS ShipTo follows the piece's region, **not** the invoice buyer — mixed shipments went to Brisbane | EXP615, EXP616 |
+| Main WS has no weights: Nt Wt is filled on 1 row of ~10 000; KT/colour sit in MetalType/MetalColor, Metal KT/COL and the Remarks "18KTWG" | Main WS, Nov 2026 |
 
 Manual-file inconsistencies the app deliberately does NOT copy: EXP535
 rounded gross weights to 2 dp ($0.96 total effect — the SJ-50's own net-wt
@@ -174,10 +184,11 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 | Parser | ✅ SDJ-JB "Packing List" sheet only (sheet 1 ignored), SJ-50s with or without Stock No., Labour / Region / product Category / Col Stn columns, multiple blocks per sheet, multi-file merge, wrong-file detection |
 | Business logic | ✅ rules above; reconciles to EXP535 and EXP546 |
 | Generator | ✅ EXP535 layout: IF-chain buyer/bank staging (Q11/Q24), lot blocks, totals, A/C OF GOLD, PURCHASE DETAILS ledger, live CUSTOMS PL formulas incl. AR→BA |
-| Validators | ✅ V1–V16 incl. V4 split totals, per-lot V5, V8 FX drift, V10, V12 gold balance, V16 config |
+| Validators | ✅ V1–V17 incl. V4 split totals, per-lot V5, V8 FX drift, V10, V12 gold balance, V16 config, V17 gross weight |
 | UI | ✅ Finance-console design (navy sidebar, gold accent, Inter): 5-step wizard with stepper + sticky action bar showing running stats; drag-and-drop upload; Pieces with search, "Needs input" filter, progress, collapsible cards, stones-register autofill, split rows, AR/AZ tuning tucked away; Details in cards with live errors and an Advanced section; Review with status banner, KPIs, lot totals, readable checks; Generate with re-download; Invoices list with KPIs and void dialog; Settings in cards |
 | Persistence | ✅ re-generate replaces the earlier save; gold purchase + drawdown ledger; stones register with times_seen; base lock used per piece |
 | Main File | ✅ optional Main WS upload fills empty certificate / centre-grade cells (shaded blue), splits a shared centre-stone row, notes two-cert or carat mismatches, picks the buyer only when every piece has one ship-to; reproduces EXP615's certs and splits |
+| Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". NOT yet installed in the real Main File |
 | Tests | ✅ `npm test` (node:test via tsx) |
 
 ## What to do next (priority order)

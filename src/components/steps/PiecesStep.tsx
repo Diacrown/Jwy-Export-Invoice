@@ -2,14 +2,14 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
 import Decimal from "decimal.js";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Package, Search, Sheet, SlidersHorizontal, Split, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Package, Scale, Search, Sheet, SlidersHorizontal, Split, X } from "lucide-react";
 
 import type { AppSettings, MainWsMatch, Piece } from "../../types";
 import type { MainWsSummary } from "../../lib/mainws";
 import { baseGoldLockUsd, netWtGm, touchFor } from "../../lib/calculations";
 import { Badge, Callout, Field, Progress, fmtNum, fmtUsd, plural } from "../ui";
 import { Empty } from "../Skeleton";
-import { ktLabel, missingRates, typeLabel } from "./form";
+import { ktLabel, missingRates, missingWeight, typeLabel } from "./form";
 
 export type DiamondPatch = Partial<Record<"shape" | "pcs" | "cts" | "certificate_no" | "origin" | "color_clarity" | "rate_usd_per_ct", string>>;
 type Filter = "all" | "needs" | "ready" | "off";
@@ -31,7 +31,10 @@ interface Props {
   removeDiamond: (stock: string, idx: number) => void;
   onCertBlur: (stock: string, idx: number, cert: string) => void;
   updatePieceTuning: (stock: string, patch: { base_gold_lock_usd?: string; fixed_addon_usd?: string }) => void;
+  updatePieceWeights: (stock: string, patch: { gross_wt?: string; net_wt?: string; labour?: string }) => void;
 }
+
+type PieceStatus = { off: boolean; missing: number; noWeight: boolean; mismatch: { pcs: number; cts: Decimal } | null; ready: boolean };
 
 function studdingMismatch(p: Piece): { pcs: number; cts: Decimal } | null {
   if (p.studding_raw_cts === undefined) return null;
@@ -50,7 +53,8 @@ export function PiecesStep(props: Props) {
     const off = excluded.has(p.stock_no);
     const missing = missingRates(p);
     const mismatch = studdingMismatch(p);
-    return [p.stock_no, { off, missing, mismatch, ready: !off && missing === 0 && !mismatch }];
+    const noWeight = missingWeight(p);
+    return [p.stock_no, { off, missing, noWeight, mismatch, ready: !off && missing === 0 && !mismatch && !noWeight } as PieceStatus];
   })), [pieces, excluded]);
 
   const counts = useMemo(() => {
@@ -117,16 +121,7 @@ export function PiecesStep(props: Props) {
         <span><strong className="num" style={{ color: "var(--ink)" }}>{counts.ready}</strong> of {plural(included, "piece")} ready</span>
       </div>
 
-      {props.mainSummary && (
-        <div style={{ marginBottom: 16 }}>
-          <Callout tone={props.mainSummary.unmatched.length ? "warn" : "ok"}
-                   title={`Main File: ${props.mainSummary.matched} of ${plural(props.mainSummary.matched + props.mainSummary.unmatched.length, "piece")} found`}>
-            Filled {plural(props.mainSummary.certificates, "certificate")} and {plural(props.mainSummary.grades, "centre-stone grade")} (shaded blue below) — check them against the certificate.
-            {props.mainSummary.unmatched.length > 0 && <> Not in Main WS: {props.mainSummary.unmatched.join(", ")}.</>}
-            {props.mainSummary.toCheck > 0 && <> {plural(props.mainSummary.toCheck, "piece")} {props.mainSummary.toCheck === 1 ? "has" : "have"} a note to read.</>}
-          </Callout>
-        </div>
-      )}
+      {props.mainSummary && <div style={{ marginBottom: 16 }}><MainSummary s={props.mainSummary} /></div>}
 
       {visible.length === 0 && (
         <Empty icon={Package} title="No pieces match" body="Clear the search or pick another filter."
@@ -147,9 +142,32 @@ export function PiecesStep(props: Props) {
   );
 }
 
+/** What the Main File did, above the piece list. */
+function MainSummary({ s }: { s: MainWsSummary }) {
+  const notes = s.toCheck > 0 && <> {plural(s.toCheck, "piece")} {s.toCheck === 1 ? "has" : "have"} a note to read.</>;
+  const skipped = (s.feed?.skipped.length ?? 0) > 0 && <> Not added: {s.feed!.skipped.join(" ")}</>;
+  if (s.feed && !s.feed.withPackingList) {
+    return (
+      <Callout tone={s.feed.skipped.length ? "warn" : "ok"} title={`Main File: ${plural(s.feed.added, "piece")} from the Invoice Feed`}>
+        Type each piece&apos;s <strong>gross weight</strong> (Main WS has none) and the USD/ct rates.
+        Filled {plural(s.certificates, "certificate")} and {plural(s.grades, "centre-stone grade")} (shaded blue); side stones are set to ROUND, so check their shape.
+        {notes}{skipped}
+      </Callout>
+    );
+  }
+  return (
+    <Callout tone={s.unmatched.length || skipped ? "warn" : "ok"}
+             title={`Main File: ${s.matched} of ${plural(s.matched + s.unmatched.length, "piece")} found`}>
+      Filled {plural(s.certificates, "certificate")} and {plural(s.grades, "centre-stone grade")} (shaded blue below) — check them against the certificate.
+      {s.unmatched.length > 0 && <> Not in {s.feed ? "the Invoice Feed" : "Main WS"}: {s.unmatched.join(", ")}.</>}
+      {(s.feed?.added ?? 0) > 0 && <> {plural(s.feed!.added, "piece")} in the Invoice Feed {s.feed!.added === 1 ? "isn't" : "aren't"} on the packing list — listed unticked at the end.</>}
+      {notes}{skipped}
+    </Callout>
+  );
+}
+
 function PieceCard(props: Props & {
-  piece: Piece; open: boolean; onToggle: () => void; showSource: boolean;
-  st: { off: boolean; missing: number; mismatch: { pcs: number; cts: Decimal } | null; ready: boolean };
+  piece: Piece; open: boolean; onToggle: () => void; showSource: boolean; st: PieceStatus;
 }) {
   const { piece: p, open, onToggle, st, settings, baseRate, laborRates, roundAr, version } = props;
   const on = !st.off;
@@ -174,7 +192,7 @@ function PieceCard(props: Props & {
           <span className="piece-meta">
             <span>{p.item}</span>
             <span>{ktLabel(p.kt)} {p.color.toLowerCase()}</span>
-            <span className="num">{p.gross_wt.toFixed(3)} g gross · {K.toFixed(3)} g net</span>
+            <span className="num">{st.noWeight ? "no weight yet" : <>{p.gross_wt.toFixed(3)} g gross · {K.toFixed(3)} g net</>}</span>
             <span>stock {p.stock_no}{p.synthetic_stock ? "*" : ""}</span>
             {p.cust_po && <span>PO {p.cust_po}</span>}
             {props.showSource && p.source && <span>{p.source}</span>}
@@ -183,11 +201,13 @@ function PieceCard(props: Props & {
         <div className="piece-badges">
           <Badge tone="navy" title={p.product_category ? `Category on the sheet: ${p.product_category.trim()}` : undefined}>{typeLabel(p.jewellery_type)}</Badge>
           {p.semi_mount && <Badge tone="gold">Semi-mount</Badge>}
-          {p.region && <Badge tone="plain" title="Region on the packing list (display only)">Region {p.region}</Badge>}
+          {p.region && <Badge tone="plain" title={p.from_main_file ? "Loc in Main WS (display only)" : "Region on the packing list (display only)"}>Region {p.region}</Badge>}
+          {p.from_main_file && <Badge tone="plain" title="Built from the Main File's Invoice Feed — not read from Swan's packing list">From Main File</Badge>}
           {p.main_ws && !p.main_ws.found && <Badge tone="plain" title={p.main_ws.notes?.join(" ")}>Not in Main WS</Badge>}
           {p.main_ws?.found && (p.main_ws.notes?.length ?? 0) > 0 && <Badge tone="warn" title={p.main_ws.notes!.join(" ")}>Main WS note</Badge>}
           {!on ? <Badge>Not on invoice</Badge>
             : st.mismatch ? <Badge tone="bad" dot>Totals differ</Badge>
+            : st.noWeight ? <Badge tone="warn" dot>Weight needed</Badge>
             : st.missing ? <Badge tone="warn" dot>{plural(st.missing, "rate")} missing</Badge>
             : <Badge tone="ok" dot>Ready</Badge>}
         </div>
@@ -197,6 +217,7 @@ function PieceCard(props: Props & {
       {open && (
         <div className="piece-body">
           {p.main_ws && <MainWsStrip m={p.main_ws} />}
+          {p.from_main_file && <WeightFields {...props} K={K} />}
           {p.diamonds.length > 0 ? (
             <div className="table-wrap cards stones">
               <table>
@@ -283,6 +304,35 @@ function PieceCard(props: Props & {
         </div>
       )}
     </section>
+  );
+}
+
+/** Weights and labour for a piece built from the Main File — Swan's packing list normally carries these. */
+function WeightFields(props: Props & { piece: Piece; st: PieceStatus; K: Decimal }) {
+  const { piece: p, st, K, version } = props;
+  const labour: number | undefined = props.laborRates[p.kt] ?? props.laborRates[p.kt.replace("-PD", "")];
+  const stones = p.diamonds.reduce((a, d) => a.add(d.cts), new Decimal(0));
+  return (
+    <div className="piece-weights">
+      <div className="piece-weights-head"><Scale size={15} /> Weights — Main WS has none; take them from the scale or Swan&apos;s packing list</div>
+      <div className="fields">
+        <Field label="Gross wt (g)" hint={stones.gt(0) ? `Includes ${stones.toFixed(3)} ct of stones` : "Whole piece"}>
+          <input key={`gw-${version}`} inputMode="decimal" placeholder="0.000" aria-label="Gross weight in grams"
+                 className={clsx({ need: st.noWeight })} defaultValue={p.gross_wt.gt(0) ? p.gross_wt.toString() : ""}
+                 onBlur={(e) => props.updatePieceWeights(p.stock_no, { gross_wt: e.target.value })} />
+        </Field>
+        <Field label="Net wt (g)" optional hint={st.noWeight ? "Blank = gross − carats ÷ 5" : `Blank = ${K.toFixed(3)} (gross − carats ÷ 5)`}>
+          <input key={`nw-${version}`} inputMode="decimal" placeholder="auto" aria-label="Net weight in grams"
+                 defaultValue={p.net_wt_raw?.toString() ?? ""}
+                 onBlur={(e) => props.updatePieceWeights(p.stock_no, { net_wt: e.target.value })} />
+        </Field>
+        <Field label="Labour ₹/g" optional hint={labour != null ? `Blank = Settings rate for ${ktLabel(p.kt)} (₹${labour})` : `No Settings rate for ${ktLabel(p.kt)}`}>
+          <input key={`lb-${version}`} inputMode="decimal" placeholder={labour != null ? `${labour}` : "0"} aria-label="Labour rupees per gram"
+                 defaultValue={p.labour_rate_inr_per_gm?.toString() ?? ""}
+                 onBlur={(e) => props.updatePieceWeights(p.stock_no, { labour: e.target.value })} />
+        </Field>
+      </div>
+    </div>
   );
 }
 
