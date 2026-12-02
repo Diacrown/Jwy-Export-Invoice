@@ -2,9 +2,10 @@
  *  Feed tab. Its pure half runs here in a sandbox, on made-up Main WS rows. */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 
 import { extractCertificates, parseShapeGrade } from "../src/lib/mainws";
-import { grid, loadFeedScript } from "./helpers/feed";
+import { fakeMenus, feedCode, grid, loadFeedScript, runProject } from "./helpers/feed";
 
 const gs = loadFeedScript();
 const H: string[] = gs.FEED_HEADERS;
@@ -111,14 +112,103 @@ describe("InvoiceFeed.gs — cleaning each row", () => {
 });
 
 describe("InvoiceFeed.gs — sidebar", () => {
-  it("is inside the script (one-file install) and calls only functions the script has", () => {
+  it("is inside the script (one-file install) and calls only global functions the script has", () => {
     const html: string = gs.SIDEBAR_HTML_;
     assert.match(html, /^<!DOCTYPE html>/);
     const script = /<script>([\s\S]*)<\/script>/.exec(html)![1];
     assert.doesNotThrow(() => new Function(script), "sidebar script parses");
     const called = [...script.matchAll(/\)\.(\w+)\((?:opts)?\);/g)].map((m) => m[1]).filter((n) => !["withSuccessHandler", "withFailureHandler"].includes(n));
-    assert.deepEqual([...new Set(called)].sort(), ["buildFeed", "countSelectedRows", "getFeedCsv", "getFeedOptions"]);
-    for (const fn of called) assert.equal(typeof gs[fn], "function", fn);
+    assert.deepEqual([...new Set(called)].sort(), ["dcInvoiceFeedBuild", "dcInvoiceFeedCount", "dcInvoiceFeedCsv", "dcInvoiceFeedOptions"]);
+    const globals = runProject([feedCode()]);
+    for (const fn of called) assert.equal(typeof globals[fn], "function", fn);
+  });
+});
+
+/** The Main File's own script, as a stand-in: builds "📦 PO Actions" in its
+ *  onOpen and uses names the first version of InvoiceFeed.gs also used. */
+const PO_ACTIONS_FILE = `
+const SOURCE_SHEET = 'Orders';
+var FEED_HEADERS = ['their heading'];
+function key_(s) { return 'their key ' + s; }
+function buildFeed() { return 'their buildFeed'; }
+function onOpen(e) {
+  SpreadsheetApp.getUi().createMenu('📦 PO Actions').addItem('Do their thing', 'buildFeed').addToUi();
+}`;
+const WITH_MENU_LINE = PO_ACTIONS_FILE.replace("addToUi();\n}", "addToUi();\n  dcInvoiceFeedMenu();\n}");
+const FEED_MENU = "🧾 Invoice Feed";
+
+describe("InvoiceFeed.gs — next to the sheet's other scripts", () => {
+  it("adds only dcInvoiceFeed… names (plus the onOpen wrapper) to the shared global scope", () => {
+    const names = Object.keys(runProject([feedCode()])).sort();
+    assert.deepEqual(names, ["DCInvoiceFeed", "dcInvoiceFeedBuild", "dcInvoiceFeedCount", "dcInvoiceFeedCsv",
+      "dcInvoiceFeedMenu", "dcInvoiceFeedOptions", "dcInvoiceFeedSidebar", "onOpen"]);
+    assert.doesNotMatch(feedCode(), /^\s*function onOpen\b/m, "no onOpen declaration to clash with the sheet's");
+  });
+
+  it("keeps the sheet's own onOpen and adds a separate menu after it — no edit to their code", () => {
+    const { menus, SpreadsheetApp } = fakeMenus();
+    const ctx = runProject([PO_ACTIONS_FILE, feedCode()], { SpreadsheetApp });
+    const read = (expr: string) => vm.runInContext(expr, ctx);
+    assert.equal(read("SOURCE_SHEET"), "Orders");
+    assert.deepEqual([...read("FEED_HEADERS")], ["their heading"]);
+    assert.equal(read("key_('x')"), "their key x");
+    assert.equal(read("buildFeed()"), "their buildFeed");
+    read("onOpen()");
+    assert.deepEqual(menus.map((m) => m.name), ["📦 PO Actions", FEED_MENU]);
+    assert.deepEqual(menus[1].items, [["Open sidebar", "dcInvoiceFeedSidebar"]]);
+    assert.equal(typeof ctx.dcInvoiceFeedSidebar, "function");
+    // and the feed itself still works with their names around
+    const res = ctx.DCInvoiceFeed.buildFeedRows_(SAMPLE, { mode: "jobs", jobs: "9101" });
+    assert.equal(res.rows[0].length, gs.FEED_HEADERS.length);
+  });
+
+  it("passes the open event and its result through to the sheet's onOpen", () => {
+    const { SpreadsheetApp } = fakeMenus();
+    const theirs = "var seen; function onOpen(e) { seen = e && e.source; return 'theirs'; }";
+    const ctx = runProject([theirs, feedCode()], { SpreadsheetApp });
+    assert.equal(vm.runInContext("onOpen({ source: 'Main File' })", ctx), "theirs");
+    assert.equal(vm.runInContext("seen", ctx), "Main File");
+  });
+
+  it("loaded above the sheet's file it changes nothing — and the one line then adds the menu", () => {
+    for (const [their, want] of [[PO_ACTIONS_FILE, ["📦 PO Actions"]], [WITH_MENU_LINE, ["📦 PO Actions", FEED_MENU]]] as const) {
+      const { menus, SpreadsheetApp } = fakeMenus();
+      const ctx = runProject([feedCode(), their], { SpreadsheetApp });
+      assert.equal(vm.runInContext("SOURCE_SHEET", ctx), "Orders");
+      vm.runInContext("onOpen()", ctx);
+      assert.deepEqual(menus.map((m) => m.name), want);
+    }
+  });
+
+  it("adds the menu once even when the sheet's onOpen also calls dcInvoiceFeedMenu()", () => {
+    const { menus, SpreadsheetApp } = fakeMenus();
+    const ctx = runProject([WITH_MENU_LINE, feedCode()], { SpreadsheetApp });
+    vm.runInContext("onOpen()", ctx);
+    assert.deepEqual(menus.map((m) => m.name), ["📦 PO Actions", FEED_MENU]);
+  });
+
+  it("an error in the sheet's onOpen still shows as before, and the feed menu is still added", () => {
+    const { menus, SpreadsheetApp } = fakeMenus();
+    const broken = PO_ACTIONS_FILE.replace("addToUi();\n}", "addToUi();\n  throw new Error('their bug');\n}");
+    const ctx = runProject([broken, feedCode()], { SpreadsheetApp });
+    assert.throws(() => vm.runInContext("onOpen()", ctx), /their bug/);
+    assert.deepEqual(menus.map((m) => m.name), ["📦 PO Actions", FEED_MENU]);
+  });
+
+  it("never stops the sheet's own onOpen, even when the menu can't be added", () => {
+    let ran = false;
+    const ctx = runProject(["function onOpen() { markRan(); }", feedCode()], {
+      SpreadsheetApp: { getUi: () => { throw new Error("no UI here"); } }, console: { warn() {} }, markRan: () => { ran = true; },
+    });
+    assert.doesNotThrow(() => vm.runInContext("onOpen()", ctx));
+    assert.equal(ran, true);
+  });
+
+  it("with no onOpen anywhere, it adds just its own menu", () => {
+    const { menus, SpreadsheetApp } = fakeMenus();
+    const ctx = runProject([feedCode()], { SpreadsheetApp });
+    vm.runInContext("onOpen()", ctx);
+    assert.deepEqual(menus, [{ name: FEED_MENU, items: [["Open sidebar", "dcInvoiceFeedSidebar"]] }]);
   });
 });
 

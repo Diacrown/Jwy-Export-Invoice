@@ -1,11 +1,22 @@
 /**
  * DIACROWN — Invoice Feed for the export-invoice app.
  *
- * Install once in the Main File (Google Sheets):
- *   Extensions → Apps Script → select everything in Code.gs, paste this whole
- *   file over it, Save, then reload the sheet. This one file is all it needs
- *   (the sidebar's HTML is at the bottom). A "DIACROWN" menu then appears →
- *   "Invoice feed…".
+ * INSTALL AS ITS OWN FILE — never paste it over Code.gs or any other file,
+ * those hold the sheet's own scripts. In the Main File: Extensions → Apps Script
+ * → "+" beside Files → Script → name it InvoiceFeed → paste this whole file
+ * into it → Save → reload the sheet. A separate "🧾 Invoice Feed" menu appears
+ * next to the sheet's own menus (e.g. "📦 PO Actions") → "Open sidebar".
+ * Full steps in apps-script/README.md.
+ *
+ * Safe next to the sheet's other scripts. All files of an Apps Script project
+ * share one set of global names, so a second onOpen or a second SOURCE_SHEET
+ * would replace (or break) the other file's. This file therefore:
+ *   - keeps everything inside DCInvoiceFeed and adds only global names that
+ *     start with dcInvoiceFeed / DCInvoiceFeed;
+ *   - never replaces the sheet's own onOpen: it runs that one first, exactly as
+ *     before, and adds its menu after it (see "the menu" at the end);
+ *   - calls no Google service while it loads (it only defines things), so it
+ *     cannot slow down or stop the other scripts.
  *
  * What it does: reads the Main WS tab, picks the pieces of ONE shipment (job
  * numbers pasted from Swan's packing list, the rows you selected, or a filter),
@@ -16,9 +27,13 @@
  *
  * It never edits Main WS. It only (re)writes the Invoice Feed tab.
  *
- * Everything above the "Apps Script glue" line is plain JavaScript with no
- * Google services, so the repo's tests (tests/invoice-feed-gs.test.ts) run it.
+ * The part above "Apps Script glue" is plain JavaScript with no Google
+ * services, so the repo's tests (tests/invoice-feed-gs.test.ts) run it.
  */
+
+var DCInvoiceFeed = (function () {
+// Everything down to "})();" near the end lives inside this function, so none of
+// these names is visible to the sheet's other scripts.
 
 var SOURCE_SHEET = 'Main WS';
 var FEED_SHEET = 'Invoice Feed';
@@ -357,13 +372,18 @@ function toCsv_(values) {
 
 // ── Apps Script glue (needs SpreadsheetApp / HtmlService) ───────────────────
 
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('DIACROWN')
-    .addItem('Invoice feed…', 'showFeedSidebar')
+var menuAdded = false;
+
+/** Adds the menu once per run, however many times it is asked to. */
+function addMenu_() {
+  if (menuAdded) return;
+  menuAdded = true;
+  SpreadsheetApp.getUi().createMenu('🧾 Invoice Feed')
+    .addItem('Open sidebar', 'dcInvoiceFeedSidebar')
     .addToUi();
 }
 
-function showFeedSidebar() {
+function showSidebar_() {
   var html = HtmlService.createHtmlOutput(SIDEBAR_HTML_).setTitle('Invoice feed');
   SpreadsheetApp.getUi().showSidebar(html);
 }
@@ -574,7 +594,7 @@ var SIDEBAR_HTML_ = `<!DOCTYPE html>
       $('sel-count').textContent = 'Checking the selection…';
       google.script.run.withSuccessHandler(function (o) {
         $('sel-count').textContent = o.selected ? o.selected + ' row' + (o.selected === 1 ? '' : 's') + ' selected on Main WS.' : 'Nothing selected on Main WS yet.';
-      }).withFailureHandler(function (e) { $('sel-count').textContent = e && e.message ? e.message : String(e); }).countSelectedRows();
+      }).withFailureHandler(function (e) { $('sel-count').textContent = e && e.message ? e.message : String(e); }).dcInvoiceFeedCount();
     }
     $('recount').addEventListener('click', recount);
 
@@ -582,7 +602,7 @@ var SIDEBAR_HTML_ = `<!DOCTYPE html>
       fill($('vendor'), o.vendors, 'Swan');
       fill($('status'), o.statuses, 'QC Pass');
       fill($('shipTo'), o.shipTos, '');
-    }).withFailureHandler(fail).getFeedOptions();
+    }).withFailureHandler(fail).dcInvoiceFeedOptions();
 
     $('build').addEventListener('click', function () {
       var opts = { mode: mode };
@@ -608,7 +628,7 @@ var SIDEBAR_HTML_ = `<!DOCTYPE html>
         if (r.duplicates.length) html += '<br>On more than one Main WS row — all were added, remove the extra:' + list(r.duplicates);
         show(r.notFound.length || r.duplicates.length || r.checks ? 'warn' : 'ok', html);
         $('download').style.display = 'block';
-      }).withFailureHandler(fail).buildFeed(opts);
+      }).withFailureHandler(fail).dcInvoiceFeedBuild(opts);
     });
 
     $('download').addEventListener('click', function () {
@@ -620,9 +640,83 @@ var SIDEBAR_HTML_ = `<!DOCTYPE html>
         a.href = url; a.download = f.name;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
-      }).withFailureHandler(function (e) { $('download').disabled = false; fail(e); }).getFeedCsv();
+      }).withFailureHandler(function (e) { $('download').disabled = false; fail(e); }).dcInvoiceFeedCsv();
     });
   </script>
 </body>
 </html>
 `;
+
+return {
+  addMenu_: addMenu_,
+  showSidebar_: showSidebar_,
+  getFeedOptions: getFeedOptions,
+  countSelectedRows: countSelectedRows,
+  buildFeed: buildFeed,
+  getFeedCsv: getFeedCsv,
+  SOURCE_SHEET: SOURCE_SHEET,
+  FEED_SHEET: FEED_SHEET,
+  FEED_HEADERS: FEED_HEADERS,
+  SOURCE_COLUMNS: SOURCE_COLUMNS,
+  normHeader_: normHeader_,
+  key_: key_,
+  isLabGrown_: isLabGrown_,
+  extractCertificates_: extractCertificates_,
+  rowCertificates_: rowCertificates_,
+  parseShapeGrade_: parseShapeGrade_,
+  stonePairs_: stonePairs_,
+  kt_: kt_,
+  colour_: colour_,
+  item_: item_,
+  stoneType_: stoneType_,
+  lastDate_: lastDate_,
+  sourceColumns_: sourceColumns_,
+  feedRow_: feedRow_,
+  splitTokens_: splitTokens_,
+  buildFeedRows_: buildFeedRows_,
+  distinct_: distinct_,
+  toCsv_: toCsv_,
+  SIDEBAR_HTML_: SIDEBAR_HTML_,
+};
+})();
+
+// ── the global names this file adds (and the onOpen wrapper at the end) ─────
+// The menu item and the sidebar can only call global functions.
+
+/** Adds the "🧾 Invoice Feed" menu (only once, even if called twice). */
+function dcInvoiceFeedMenu() {
+  try {
+    DCInvoiceFeed.addMenu_();
+  } catch (e) {
+    console.warn('Invoice Feed menu not added: ' + e); // never stop the sheet's own onOpen
+  }
+}
+
+/** Opens the sidebar. Also runnable from the editor (Run ▸ dcInvoiceFeedSidebar) without the menu. */
+function dcInvoiceFeedSidebar() { DCInvoiceFeed.showSidebar_(); }
+function dcInvoiceFeedOptions() { return DCInvoiceFeed.getFeedOptions(); }
+function dcInvoiceFeedCount() { return DCInvoiceFeed.countSelectedRows(); }
+function dcInvoiceFeedBuild(opts) { return DCInvoiceFeed.buildFeed(opts); }
+function dcInvoiceFeedCsv() { return DCInvoiceFeed.getFeedCsv(); }
+
+// ── the menu ────────────────────────────────────────────────────────────────
+// A sheet runs only one onOpen, and the Main File's own one (in another file)
+// builds its menus, e.g. "📦 PO Actions". This does NOT replace it: it keeps
+// that onOpen, runs it first exactly as before, then adds the Invoice Feed menu.
+// It needs this file BELOW the file with the sheet's onOpen in the editor's
+// file list (a new file goes to the bottom). If the Invoice Feed menu ever
+// doesn't show, add the line  dcInvoiceFeedMenu();  inside the sheet's own
+// onOpen — the menu is still added only once.
+(function (scope) {
+  var sheetsOwn = scope.onOpen;
+  if (typeof sheetsOwn === 'function' && sheetsOwn.dcInvoiceFeed) return; // already done
+  var onOpenWithFeed = function () {
+    try {
+      if (typeof sheetsOwn === 'function') return sheetsOwn.apply(this, arguments);
+    } finally {
+      dcInvoiceFeedMenu();
+    }
+  };
+  onOpenWithFeed.dcInvoiceFeed = true;
+  scope.onOpen = onOpenWithFeed;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

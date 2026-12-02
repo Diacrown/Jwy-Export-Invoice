@@ -9,13 +9,39 @@ import { REPO } from "./reference";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type FeedScript = Record<string, any>;
 
-/** Every top-level function / var of the script, callable from the test. */
-export function loadFeedScript(): FeedScript {
-  const code = fs.readFileSync(path.join(REPO, "apps-script", "InvoiceFeed.gs"), "utf8");
-  const ctx: FeedScript = {};
+/** The source of apps-script/InvoiceFeed.gs. */
+export const feedCode = (): string => fs.readFileSync(path.join(REPO, "apps-script", "InvoiceFeed.gs"), "utf8");
+
+/** Runs script files the way Apps Script does — one after another, in ONE shared
+ *  global scope — and returns that scope. `globals` stands in for Google services. */
+export function runProject(files: string[], globals: Record<string, unknown> = {}): FeedScript {
+  const ctx: FeedScript = { ...globals };
   vm.createContext(ctx);
-  vm.runInContext(code, ctx, { filename: "InvoiceFeed.gs" });
+  files.forEach((code, i) => vm.runInContext(code, ctx, { filename: `file${i + 1}.gs` }));
   return ctx;
+}
+
+/** Everything inside the script's DCInvoiceFeed namespace, callable from the test. */
+export function loadFeedScript(): FeedScript {
+  return runProject([feedCode()]).DCInvoiceFeed;
+}
+
+/** A stand-in for SpreadsheetApp.getUi() that records the menus built. */
+export function fakeMenus() {
+  const menus: { name: string; items: [string, string][] }[] = [];
+  const SpreadsheetApp = {
+    getUi: () => ({
+      createMenu(name: string) {
+        const menu = { name, items: [] as [string, string][] };
+        const builder = {
+          addItem(caption: string, fn: string) { menu.items.push([caption, fn]); return builder; },
+          addToUi() { menus.push(menu); },
+        };
+        return builder;
+      },
+    }),
+  };
+  return { menus, SpreadsheetApp };
 }
 
 /** Main WS headings, A → BH, as the tab has them (one name replaced). */

@@ -144,6 +144,6 @@ export async function parseMainWs(file: Blob, fileName = (file as File).name ?? 
   }
   throw new Error(
     `${fileName} doesn't look like the Invoice Feed or the Main WS tab — expecting Job No / JobNo and ItemNo columns. ` +
-    "In the Main File use DIACROWN → Invoice feed…, then download the Invoice Feed tab (File → Download → Comma-separated values).",
+    "In the Main File use Invoice Feed → Open sidebar, then download the Invoice Feed tab (File → Download → Comma-separated values).",
   );
 }
