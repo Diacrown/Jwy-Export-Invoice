@@ -388,6 +388,9 @@ td .row-actions { display: flex; gap: 4px; justify-content: flex-end; }
 .piece-weights input.need:focus { border-color: var(--navy-600); background: var(--surface); }
 .callout ul.notes { margin: 4px 0 0; padding-left: 18px; }
 td input.from-main { background: var(--navy-50); }
+td input.from-memo { background: var(--gold-100); }
+.mainws.memo { background: var(--gold-100); border-color: #ecdcb4; }
+.mainws.memo .src { color: #7a5c1f; }
 
 /* ───────────── pieces ───────────── */
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }

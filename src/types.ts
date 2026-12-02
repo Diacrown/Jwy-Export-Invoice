@@ -29,6 +29,41 @@ export interface DiamondDetail {
   origin?: DiamondOrigin | null;
   color_clarity?: string | null;
   rate_usd_per_ct?: Decimal | null;
+  /** Set when the rate came from a stone memo: "SA180166 LGW306420". Display only. */
+  memo_ref?: string | null;
+}
+
+/** One line of a stone memo-return report ("AR180110.xlsx") from the diamond
+ *  stock system: stones issued to Swan on memo, coming back set in the finished
+ *  pieces. Ref No is the job number — the packing list's Cust PO. */
+export interface StoneMemoLine {
+  file: string;
+  memo: string;          // "SA180166"
+  pos: string;           // line on the memo
+  date: string;          // as shown, "10/28/26"
+  /** "SS" single stone, "PP" parcel. */
+  kind: string;
+  item: string;          // stock code, "LGW306420" (LG… = lab-grown)
+  desc: string;          // "Oval Brilliant Cut D VS1 IGI (LG847601174) (LGD001 -CVD)"
+  job: string;           // Ref No
+  /** Carats that came back (Ret Units). */
+  cts: Decimal;
+  /** Pieces: the memo line's pieces when all of it came back, else pro rata. */
+  pcs: number | null;
+  pcs_estimated: boolean;
+  /** USD per carat (Price). */
+  rate: Decimal;
+  amount: Decimal;
+}
+
+/** What the stone memo did to one piece. */
+export interface StoneMemoMatch {
+  found: boolean;
+  job?: string;
+  /** "SA180166/3" for every memo line used on this piece. */
+  lines?: string[];
+  filled_rates?: number;
+  notes?: string[];
 }
 
 /** Legacy stone columns (CUSTOMS PL!AE:AJ). Unused by the samples but kept
@@ -97,6 +132,8 @@ export interface Piece {
   /** Built from the Main File's Invoice Feed, not Swan's packing list: the
    *  weights are typed by hand and the stone rows come from Main WS. */
   from_main_file?: boolean;
+  /** What the stone memo (AR… report) filled on this piece. undefined = no memo loaded. */
+  memo?: StoneMemoMatch;
 }
 
 /** One row of the Main File's "Main WS" production tracker (only the columns

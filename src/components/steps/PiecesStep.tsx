@@ -2,10 +2,11 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
 import Decimal from "decimal.js";
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Package, Scale, Search, Sheet, SlidersHorizontal, Split, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Gem, Package, Scale, Search, Sheet, SlidersHorizontal, Split, X } from "lucide-react";
 
-import type { AppSettings, MainWsMatch, Piece } from "../../types";
+import type { AppSettings, MainWsMatch, Piece, StoneMemoMatch } from "../../types";
 import type { MainWsSummary } from "../../lib/mainws";
+import type { StoneMemoSummary } from "../../lib/stonememo";
 import { baseGoldLockUsd, netWtGm, touchFor } from "../../lib/calculations";
 import { Badge, Callout, Field, Progress, fmtNum, fmtUsd, plural } from "../ui";
 import { Empty } from "../Skeleton";
@@ -24,6 +25,7 @@ interface Props {
   /** Bumped when state changes under the uncontrolled inputs (stones-register autofill). */
   version: number;
   mainSummary: MainWsSummary | null;
+  memoSummary: StoneMemoSummary | null;
   toggleInclude: (stock: string, on: boolean) => void;
   setAllIncluded: (on: boolean, filter?: (p: Piece) => boolean) => void;
   updateDiamond: (stock: string, idx: number, patch: DiamondPatch) => void;
@@ -122,6 +124,7 @@ export function PiecesStep(props: Props) {
       </div>
 
       {props.mainSummary && <div style={{ marginBottom: 16 }}><MainSummary s={props.mainSummary} /></div>}
+      {props.memoSummary && <div style={{ marginBottom: 16 }}><MemoSummary s={props.memoSummary} /></div>}
 
       {visible.length === 0 && (
         <Empty icon={Package} title="No pieces match" body="Clear the search or pick another filter."
@@ -166,6 +169,20 @@ function MainSummary({ s }: { s: MainWsSummary }) {
   );
 }
 
+/** What the stone memo did, above the piece list. */
+function MemoSummary({ s }: { s: StoneMemoSummary }) {
+  return (
+    <Callout tone={s.unmatched.length || s.toCheck ? "warn" : "ok"}
+             title={`Stone memo: ${s.matched} of ${plural(s.matched + s.unmatched.length, "piece")} with stones priced`}>
+      Filled {plural(s.rates, "rate")}, {plural(s.certificates, "certificate")}, {plural(s.grades, "grade")} and {plural(s.origins, "CVD/HPHT tag")} from {s.files.join(", ")} (rates shaded gold below).
+      {s.splits > 0 && <> {plural(s.splits, "row")} split by memo price.</>}
+      {s.unmatched.length > 0 && <> No memo line for {s.unmatched.join(", ")} — type those rates.</>}
+      {s.spare.length > 0 && <> Memo lines for jobs not loaded here: {s.spare.join("; ")}.</>}
+      {s.toCheck > 0 && <> {plural(s.toCheck, "piece")} {s.toCheck === 1 ? "has" : "have"} a note to read.</>}
+    </Callout>
+  );
+}
+
 function PieceCard(props: Props & {
   piece: Piece; open: boolean; onToggle: () => void; showSource: boolean; st: PieceStatus;
 }) {
@@ -205,6 +222,8 @@ function PieceCard(props: Props & {
           {p.from_main_file && <Badge tone="plain" title="Built from the Main File's Invoice Feed — not read from Swan's packing list">From Main File</Badge>}
           {p.main_ws && !p.main_ws.found && <Badge tone="plain" title={p.main_ws.notes?.join(" ")}>Not in Main WS</Badge>}
           {p.main_ws?.found && (p.main_ws.notes?.length ?? 0) > 0 && <Badge tone="warn" title={p.main_ws.notes!.join(" ")}>Main WS note</Badge>}
+          {p.memo && !p.memo.found && <Badge tone="plain" title={p.memo.notes?.join(" ")}>Not on stone memo</Badge>}
+          {p.memo?.found && (p.memo.notes?.length ?? 0) > 0 && <Badge tone="warn" title={p.memo.notes!.join(" ")}>Memo note</Badge>}
           {!on ? <Badge>Not on invoice</Badge>
             : st.mismatch ? <Badge tone="bad" dot>Totals differ</Badge>
             : st.noWeight ? <Badge tone="warn" dot>Weight needed</Badge>
@@ -217,6 +236,7 @@ function PieceCard(props: Props & {
       {open && (
         <div className="piece-body">
           {p.main_ws && <MainWsStrip m={p.main_ws} />}
+          {p.memo && <MemoStrip m={p.memo} />}
           {p.from_main_file && <WeightFields {...props} K={K} />}
           {p.diamonds.length > 0 ? (
             <div className="table-wrap cards stones">
@@ -244,7 +264,9 @@ function PieceCard(props: Props & {
                                                     title={fromMain(p.main_ws, i, "grade", d.color_clarity) ? `From Main WS row ${p.main_ws!.row}` : undefined}
                                                     onBlur={(e) => props.updateDiamond(p.stock_no, i, { color_clarity: e.target.value })} /></td>
                       <td data-label="USD / ct" className="num"><input placeholder="0.00" inputMode="decimal" aria-label="USD per carat" style={{ width: 84, minWidth: 72, textAlign: "right" }}
-                                                    className={clsx({ need: d.pcs > 0 && !d.rate_usd_per_ct })} defaultValue={d.rate_usd_per_ct?.toString() ?? ""}
+                                                    className={clsx({ need: d.pcs > 0 && !d.rate_usd_per_ct, "from-memo": !!d.memo_ref && !!d.rate_usd_per_ct })}
+                                                    title={d.memo_ref && d.rate_usd_per_ct ? `From the stone memo: ${d.memo_ref}` : undefined}
+                                                    defaultValue={d.rate_usd_per_ct?.toString() ?? ""}
                                                     onBlur={(e) => props.updateDiamond(p.stock_no, i, { rate_usd_per_ct: e.target.value })} /></td>
                       <td data-label="Value" className="num strong">{d.rate_usd_per_ct ? fmtUsd(d.rate_usd_per_ct.mul(d.cts)) : <span className="faint">—</span>}</td>
                       <td data-label="">
@@ -340,6 +362,33 @@ function WeightFields(props: Props & { piece: Piece; st: PieceStatus; K: Decimal
 function fromMain(m: MainWsMatch | undefined, row: number, what: "cert" | "grade", value: string | null | undefined): boolean {
   if (!m?.found || m.centre_row !== row || !value) return false;
   return what === "cert" ? !!m.filled_certificate && value === m.certificates?.[0] : !!m.filled_grade && value === m.grade;
+}
+
+/** Which memo lines priced the piece, plus any notes. */
+function MemoStrip({ m }: { m: StoneMemoMatch }) {
+  if (!m.found) {
+    return (
+      <div className="mainws miss">
+        <span className="src"><Gem size={14} /> Not on the stone memo</span>
+        <span>{m.notes?.[0]}</span>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="mainws memo">
+        <span className="src" title="Matched on the packing list's Cust PO = the memo's Ref No"><Gem size={14} /> Stone memo</span>
+        <span>job {m.job}</span>
+        <span>{m.lines!.join(", ")}</span>
+        <span>{plural(m.filled_rates ?? 0, "rate")} filled</span>
+      </div>
+      {(m.notes?.length ?? 0) > 0 && (
+        <Callout tone="warn">
+          {m.notes!.length === 1 ? m.notes![0] : <ul className="notes">{m.notes!.map((n) => <li key={n}>{n}</li>)}</ul>}
+        </Callout>
+      )}
+    </>
+  );
 }
 
 /** One line of what Main WS says about the piece, plus any notes. */

@@ -20,7 +20,7 @@ Older `SJ-50 DCJ … pcs.xls` files still parse (with or without Stock No.).
 
 **Optional second input: the Main File** (the production tracker in Google
 Sheets). Best as the **Invoice Feed** tab that `apps-script/InvoiceFeed.gs`
-builds for one shipment (DIACROWN menu → paste job nos / select rows / filter →
+builds for one shipment (Invoice Feed menu → paste job nos / select rows / filter →
 download .csv); the raw "Main WS" tab as .csv still works for filling only.
 It fills certificate numbers and centre-stone colour/clarity and shows each
 piece's ship-to account. With no packing list, the feed alone starts an
@@ -29,8 +29,16 @@ side stones, cert, grade) and the clerk types the gross weight. Main WS has no
 weights (its Nt Wt column is empty), no labour, no USD/ct rates, no CVD/HPHT
 and no invoice-level figures.
 
-Typed by the clerk in the app: USD-per-ct per studding row, any certificate /
-grade the Main File lacks (stones register autofills repeats), buyer, bank,
+**Optional third input: the stone memo** — `AR<nnnnnn>.xlsx` memo-return
+reports from the diamond stock system (stones issued to Swan, one line per job:
+Memo #, Item # LGW…/W…, Desc "Oval Brilliant Cut D VS1 IGI (LG847601174)
+(LGD001 -CVD)", Ret Units = carats, Memo Units2 = pcs, Price = USD/ct, Ref No =
+job no.). Matched to pieces by Cust PO = Ref No and to studding rows by shape;
+it fills the USD/ct, colour & clarity, certificate and DIA DETAILS (CVD/HPHT).
+AR files dropped in the packing-list box are moved to it automatically.
+
+Typed by the clerk in the app: USD-per-ct for rows the stone memo doesn't
+cover, any certificate / grade still missing (stones register autofills repeats), buyer, bank,
 gold rate + purity + Diamond India invoice no., invoice and labour FX, package
 weight.
 
@@ -65,10 +73,12 @@ src/
     validators.ts            V1–V17 as pure functions
     mainws.ts                Main WS lookup: match by job, normalise certs/grades, split centre stone, buyer hint
     mainfeed.ts              Invoice Feed rows → pieces; merge with the packing list (extras unticked)
+    stonememo.ts             stone memo (AR…) lines → USD/ct, grade, cert, CVD per studding row; split by price
   parsers/
     sj50.ts                  SheetJS SJ-50 reader with shape auto-detection
     sdjjb.ts                 SDJ-JB vendor-invoice reader (labour rate)
     mainws.ts                Invoice Feed / Main WS .csv / Main File .xlsx reader (columns found by heading)
+    stonememo.ts             AR… memo-return report reader (columns found by heading)
   generators/
     xlsx.ts                  ExcelJS workbook writer — biggest known gap lives here
   storage/
@@ -90,7 +100,7 @@ docs/
   01-workflow-analysis.md    business problem, formulas, HSN rules
   02-gaps-and-build-spec.md  what's decided, what's open
   03-handoff-2026-11-23.md   the latest handoff brief (read this second)
-apps-script/                 InvoiceFeed.gs (sidebar HTML inside) — paste over Code.gs in the Main File (README inside)
+apps-script/                 InvoiceFeed.gs (sidebar HTML inside) — add as its OWN file in the Main File, never over Code.gs (README inside)
 scripts/local-run.ts         node runner: parse → compute → write xlsx, optional diff vs a manual workbook
 tests/                       node:test suites + helpers that read the real sample workbooks
 supabase/migrations/         run after schema.sql; 2026-11-23 adds the recovered business rules
@@ -108,8 +118,10 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 57 tests (15 Main WS lookup + 25 Invoice Feed, incl. the Apps
-  Script run in a node sandbox — all on made-up rows). Reconciled to the cent against three manual
+- `npm test` — 81 tests (15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+  Script run in a node sandbox next to a made-up "other script" with the same
+  global names, + 16 stone memo — all on made-up rows, plus an SDJ-JB-060 +
+  AR180110/111 check that runs when those files are present). Reconciled to the cent against three manual
   invoices: **EXP535** (C&F 9296.84), **EXP546**, and **EXP615** — the
   newest (29.10.2026), with AR derived from the gold rate and labour from the
   sheet, no hand values replayed. SDJ-JB-058's Packing List parses to 12
@@ -147,6 +159,10 @@ Verified:
 | A fancy centre stone shares Swan's row with its same-shape side stones; the manual splits it (MARQUISE 5/5.03 → 1/4.56 certified + 4/0.47) | EXP615 B00797, B00803 |
 | Main WS ShipTo follows the piece's region, **not** the invoice buyer — mixed shipments went to Brisbane | EXP615, EXP616 |
 | Main WS has no weights: Nt Wt is filled on 1 row of ~10 000; KT/colour sit in MetalType/MetalColor, Metal KT/COL and the Remarks "18KTWG" | Main WS, Nov 2026 |
+| Stone memo (AR…) **Ref No = Cust PO**; its lines add up to Swan's diamond carats job by job (15 of 17 jobs; 8057 and 7829 had no memo line). Shapes are written differently: CCRMB = RADIANT, CMB / Long Cushion = CUSHION, Tapper = Taper, Prn = Princess | SDJ-JB-060 vs AR180110 + AR180111 |
+| One packing-list row can be several memo parcels at different prices (P00177 taper 0.72 ct = 0.37 @ 586.78 + 0.24 @ 657.60 + 0.11 @ 485.61) → split one row per price, pcs from the memo pro rata | AR180111 |
+| Memo "Ret Units2" / "Bal. Units2" are not piece counts in the export; pieces = Memo Units2 when the whole line came back | AR180110, AR180111 |
+| **The stone memo's Price is the USD/ct printed on the invoice** (DIA. RATE, CUSTOMS PL!AC). Filled as an editable value, shaded gold | Confirmed by the user, 2 Dec 2026; fits EXP615's typed stock prices (Round SI 295.00) |
 
 Manual-file inconsistencies the app deliberately does NOT copy: EXP535
 rounded gross weights to 2 dp ($0.96 total effect — the SJ-50's own net-wt
@@ -188,7 +204,8 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 | UI | ✅ Finance-console design (navy sidebar, gold accent, Inter): 5-step wizard with stepper + sticky action bar showing running stats; drag-and-drop upload; Pieces with search, "Needs input" filter, progress, collapsible cards, stones-register autofill, split rows, AR/AZ tuning tucked away; Details in cards with live errors and an Advanced section; Review with status banner, KPIs, lot totals, readable checks; Generate with re-download; Invoices list with KPIs and void dialog; Settings in cards |
 | Persistence | ✅ re-generate replaces the earlier save; gold purchase + drawdown ledger; stones register with times_seen; base lock used per piece |
 | Main File | ✅ optional Main WS upload fills empty certificate / centre-grade cells (shaded blue), splits a shared centre-stone row, notes two-cert or carat mismatches, picks the buyer only when every piece has one ship-to; reproduces EXP615's certs and splits |
-| Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". NOT yet installed in the real Main File |
+| Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". The first install (27 Nov 2026) replaced the Main File's own "📦 PO Actions" menu: its `onOpen` and other global names clashed with the sheet's scripts (removing it restored them). The script is now namespaced in `DCInvoiceFeed`, declares no `onOpen`, and wraps the sheet's existing `onOpen` to add a separate "🧾 Invoice Feed" menu after it. It must be the LAST file in the editor list. Needs reinstalling as its own file |
+| Stone memo | ✅ optional AR… upload (own box, or auto-moved from the packing-list box) fills empty USD/ct, grade, certificate and CVD/HPHT per studding row (rates shaded gold), splits a row the memo prices at several prices, notes carat / piece / certificate / lab-vs-natural mismatches, lists pieces with no memo line and memo jobs not in the shipment; SDJ-JB-060 + AR180110/111 → 15 of 17 pieces with stones fully priced |
 | Tests | ✅ `npm test` (node:test via tsx) |
 
 ## What to do next (priority order)

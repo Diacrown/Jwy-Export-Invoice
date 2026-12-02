@@ -11,6 +11,8 @@ import { parsePackingLists } from "./parsers/sj50";
 import { parseMainWs } from "./parsers/mainws";
 import { suggestBuyer, type MainWsSummary } from "./lib/mainws";
 import { applyMainFile, isFeed } from "./lib/mainfeed";
+import { isStoneMemo, parseStoneMemo } from "./parsers/stonememo";
+import { applyStoneMemo, type StoneMemoSummary } from "./lib/stonememo";
 import { groupPiecesIntoLots } from "./lib/grouping";
 import { computeLotTotals, defaultBaseGoldRate, grandTotalCf, grandTotalInr, pureGoldUsedGm, withGrossRounded, DEFAULT_BASE_GOLD_LOCK_RATIO } from "./lib/calculations";
 import { isBlocked, runAll } from "./lib/validators";
@@ -34,7 +36,7 @@ import {
 const NO_ERRORS: FormErrors = {};
 
 const STEP_SUB: Record<Step, string> = {
-  upload: "Start with the packing list from Swan — the Main File's Invoice Feed fills certificates, or can start an invoice on its own.",
+  upload: "Start with the packing list from Swan — the Main File's Invoice Feed fills certificates, the stone memo fills the USD/ct rates.",
   pieces: "Choose the pieces for this invoice and price each stone row. Fields save when you leave them.",
   details: "Everything the packing list doesn't carry. Fields marked * are required.",
   review: "Check the totals and the validation before generating.",
@@ -125,6 +127,10 @@ function AppInner() {
   const [mainSummary, setMainSummary] = useState<MainWsSummary | null>(null);
   const [mainBusy, setMainBusy] = useState(false);
   const [buyers, setBuyers] = useState<Buyer[]>([]);
+  // Stone memo-return reports (AR….xlsx, optional): USD/ct, grade, certificate, CVD per stone row.
+  const [memoFiles, setMemoFilesState] = useState<File[]>([]);
+  const [memoSummary, setMemoSummary] = useState<StoneMemoSummary | null>(null);
+  const [memoBusy, setMemoBusy] = useState(false);
 
   const included = useMemo(() => pieces.filter((p) => !excluded.has(p.stock_no)), [pieces, excluded]);
   const buyerHint = useMemo(() => (buyers.length ? suggestBuyer(included, buyers) : null), [included, buyers]);
@@ -147,6 +153,23 @@ function AppInner() {
     setMainFileState(f);
     setMainSummary(null);
   }
+  function setMemoFiles(f: File[]) {
+    setMemoFilesState(f);
+    setMemoSummary(null);
+  }
+
+  /** Price the stone rows from the stone memo: only empty cells, typed rates stay. */
+  async function fillFromMemo(ps: Piece[], files: File[]): Promise<Piece[]> {
+    const lines = (await Promise.all(files.map((f) => parseStoneMemo(f, f.name)))).flat();
+    const { pieces: priced, summary } = applyStoneMemo(ps, lines);
+    setMemoSummary(summary);
+    const withStones = ps.filter((p) => p.diamonds.length).length;
+    // One toast; the Pieces step lists the pieces it couldn't price and the memo's other jobs.
+    toast.success("Stone memo matched",
+      `${summary.matched} of ${plural(withStones, "piece")} with stones priced · ${plural(summary.rates, "rate")} and ${plural(summary.certificates, "certificate")} filled`
+      + (summary.unmatched.length ? ` · ${summary.unmatched.length} not on the memo.` : "."));
+    return priced;
+  }
 
   /** Main WS rows for the chosen file (parsed once per file). */
   async function loadMainRows(file: File): Promise<MainWsRow[]> {
@@ -164,7 +187,7 @@ function AppInner() {
     const rows = await loadMainRows(file);
     if (!ps.length && !isFeed(rows)) {
       throw new Error(`${file.name} is the whole Main WS tab, not one shipment. Add Swan's packing list, or build this shipment's `
-        + "Invoice Feed in the Main File (DIACROWN → Invoice feed…) and drop that instead.");
+        + "Invoice Feed in the Main File (Invoice Feed → Open sidebar) and drop that instead.");
     }
     const { pieces: filled, offByDefault, summary } = applyMainFile(ps, rows);
     setMainSummary(summary);
@@ -191,11 +214,26 @@ function AppInner() {
     if ((!packFiles.length && !mainFile) || tooBig) return;
     setParseBusy(true);
     try {
-      let parsed: Piece[] = [];
+      // An AR… stone memo dropped in the packing-list box belongs to the stone memo.
+      let packs = packFiles;
+      let memos = memoFiles;
       if (packFiles.length) {
-        const res = await parsePackingLists(packFiles.map((f) => ({ file: f, name: f.name })));
+        const isMemo = await Promise.all(packFiles.map((f) => isStoneMemo(f)));
+        if (isMemo.some(Boolean)) {
+          packs = packFiles.filter((_, i) => !isMemo[i]);
+          const byName = new Map(memoFiles.map((f) => [f.name, f]));
+          packFiles.filter((_, i) => isMemo[i]).forEach((f) => byName.set(f.name, f));
+          memos = [...byName.values()];
+          setPackFiles(packs); setMemoFiles(memos);
+          toast.info("Stone memo found", `${plural(memos.length, "file")} moved to the Stone memo box.`);
+        }
+      }
+      if (!packs.length && !mainFile) throw new Error("Those files are stone memos — add Swan's packing list (or the Invoice Feed) too.");
+      let parsed: Piece[] = [];
+      if (packs.length) {
+        const res = await parsePackingLists(packs.map((f) => ({ file: f, name: f.name })));
         parsed = res.pieces;
-        toast.success("Packing list read", `${plural(parsed.length, "piece")} from ${plural(packFiles.length, "file")}.`);
+        toast.success("Packing list read", `${plural(parsed.length, "piece")} from ${plural(packs.length, "file")}.`);
         if (res.duplicates.length) toast.info("Duplicates skipped", `${plural(res.duplicates.length, "stock no.", "stock nos.")} appeared twice: ${res.duplicates.slice(0, 5).join(", ")}${res.duplicates.length > 5 ? "…" : ""}`);
       }
       let ps = parsed;
@@ -203,15 +241,19 @@ function AppInner() {
       if (mainFile) {
         try { ({ pieces: ps, off } = await fillFromMain(parsed, mainFile)); }
         catch (e) {
-          if (!packFiles.length) throw e;   // the feed was the only input
+          if (!packs.length) throw e;   // the feed was the only input
           setMainSummary(null); errToast(e, "Couldn't read the Main File — carrying on without it");
         }
       }
       if (!ps.length) throw new Error("No pieces could be built from the files — see the notes above.");
+      if (memos.length) {
+        try { ps = await fillFromMemo(ps, memos); }
+        catch (e) { setMemoSummary(null); errToast(e, "Couldn't read the stone memo — carrying on without it"); }
+      }
       setPieces(ps); setExcluded(new Set(off)); invalidate(); setPieceVersion((v) => v + 1);
       const noLabour = ps.filter((p) => !p.labour_rate_inr_per_gm && !off.includes(p.stock_no)).length;
       if (noLabour) {
-        toast.info("Labour from Settings", packFiles.length
+        toast.info("Labour from Settings", packs.length
           ? `${plural(noLabour, "piece")} had no Labour value on the sheet — the Settings rate for its KT is used.`
           : "The Main File has no labour rate — the Settings rate for each KT is used. Type a rate on a piece to change it.");
       }
@@ -239,6 +281,21 @@ function AppInner() {
     }
   }
 
+  /** Stone memo added after the pieces were read: price them without re-reading (keeps typed rates). */
+  async function onApplyMemo() {
+    if (!memoFiles.length || !pieces.length) return;
+    setMemoBusy(true);
+    try {
+      const priced = await fillFromMemo(pieces, memoFiles);
+      setPieces(priced); invalidate(); setPieceVersion((v) => v + 1);
+      go("pieces");
+    } catch (e) {
+      errToast(e, "Couldn't read the stone memo");
+    } finally {
+      setMemoBusy(false);
+    }
+  }
+
   // ── piece edits ──
   function patchPiece(stock: string, f: (p: Piece) => Piece) {
     setPieces((prev) => prev.map((p) => (p.stock_no === stock ? f(p) : p)));
@@ -255,7 +312,11 @@ function AppInner() {
         if (patch.certificate_no !== undefined) n.certificate_no = patch.certificate_no.trim() || null;
         if (patch.origin !== undefined) n.origin = patch.origin.trim() || null;
         if (patch.color_clarity !== undefined) n.color_clarity = patch.color_clarity.trim() || null;
-        if (patch.rate_usd_per_ct !== undefined) n.rate_usd_per_ct = isNum(patch.rate_usd_per_ct) ? new Decimal(patch.rate_usd_per_ct) : null;
+        if (patch.rate_usd_per_ct !== undefined) {
+          n.rate_usd_per_ct = isNum(patch.rate_usd_per_ct) ? new Decimal(patch.rate_usd_per_ct) : null;
+          // A rate the clerk changed is no longer the memo's.
+          if (!n.rate_usd_per_ct || !d.rate_usd_per_ct || !n.rate_usd_per_ct.eq(d.rate_usd_per_ct)) n.memo_ref = null;
+        }
         return n;
       });
       return { ...p, diamonds: ds };
@@ -475,6 +536,7 @@ function AppInner() {
   function startNew() {
     setPieces([]); setExcluded(new Set()); setPackFiles([]);
     setMainSummary(null);   // the Main File stays picked — it serves the next shipment too
+    setMemoFiles([]);
     setForm(initialForm());
     setShowErrors(false); setLedger(null);
     setLots([]); setTotals(null); setReport(null); setResult(null);
@@ -591,7 +653,7 @@ function AppInner() {
   if (step === "upload") {
     actionBar = (
       <ActionBar stats={packFiles.length || mainFile
-        ? <Stat label={packFiles.length + (mainFile ? 1 : 0) === 1 ? "file selected" : "files selected"} value={packFiles.length + (mainFile ? 1 : 0)} />
+        ? <Stat label={packFiles.length + memoFiles.length + (mainFile ? 1 : 0) === 1 ? "file selected" : "files selected"} value={packFiles.length + memoFiles.length + (mainFile ? 1 : 0)} />
         : <span>Pick the SDJ-JB file (or the Invoice Feed) to start</span>}>
         <button className="btn primary" disabled={(!packFiles.length && !mainFile) || parseBusy || tooBig} onClick={onParse}>
           {parseBusy ? <><Spinner /> Reading…</> : <><FileSearch size={16} /> {packFiles.length ? "Read packing list" : "Read Invoice Feed"} <Kbd /></>}
@@ -672,11 +734,13 @@ function AppInner() {
               {step === "upload" && (
                 <UploadStep files={packFiles} setFiles={setPackFiles} parsedCount={pieces.length}
                             mainFile={mainFile} setMainFile={setMainFile} mainSummary={mainSummary}
-                            mainBusy={mainBusy} onApplyMain={onApplyMain} />
+                            mainBusy={mainBusy} onApplyMain={onApplyMain}
+                            memoFiles={memoFiles} setMemoFiles={setMemoFiles} memoSummary={memoSummary}
+                            memoBusy={memoBusy} onApplyMemo={onApplyMemo} />
               )}
               {step === "pieces" && (
                 <PiecesStep
-                  pieces={pieces} excluded={excluded} version={pieceVersion} mainSummary={mainSummary}
+                  pieces={pieces} excluded={excluded} version={pieceVersion} mainSummary={mainSummary} memoSummary={memoSummary}
                   settings={settings} baseRate={baseRate} laborRates={laborRates} roundAr={form.round_base_lock_2dp}
                   toggleInclude={toggleInclude} setAllIncluded={setAllIncluded}
                   updateDiamond={updateDiamond} splitDiamond={splitDiamond} removeDiamond={removeDiamond}
