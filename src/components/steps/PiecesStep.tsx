@@ -177,7 +177,8 @@ function MemoSummary({ s }: { s: StoneMemoSummary }) {
       Filled {plural(s.rates, "rate")}, {plural(s.certificates, "certificate")}, {plural(s.grades, "grade")} and {plural(s.origins, "CVD/HPHT tag")} from {s.files.join(", ")} (rates shaded gold below).
       {s.splits > 0 && <> {plural(s.splits, "row")} split by memo price.</>}
       {s.unmatched.length > 0 && <> No memo line for {s.unmatched.join(", ")} — type those rates.</>}
-      {s.spare.length > 0 && <> Memo lines for jobs not loaded here: {s.spare.join("; ")}.</>}
+      {s.spare_jobs > 0 && s.spare_jobs <= 5 && <> Memo lines for jobs not loaded here: {s.spare.join("; ")}.</>}
+      {s.spare_jobs > 5 && <> The memo also has {plural(s.spare_jobs, "other job")}, not in this shipment.</>}
       {s.toCheck > 0 && <> {plural(s.toCheck, "piece")} {s.toCheck === 1 ? "has" : "have"} a note to read.</>}
     </Callout>
   );

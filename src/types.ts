@@ -51,9 +51,22 @@ export interface StoneMemoLine {
   /** Pieces: the memo line's pieces when all of it came back, else pro rata. */
   pcs: number | null;
   pcs_estimated: boolean;
-  /** USD per carat (Price). */
+  /** USD per carat (Price / QPrice). */
   rate: Decimal;
   amount: Decimal;
+  // The memo register carries these as columns; a memo return only in `desc`.
+  /** StnType: WHD natural, LGD lab-grown, LGF / FCD / BRD fancy, SAP / RUB / EME… gemstones. */
+  stone_type?: string;
+  /** Shp: RND, OVL, PSH, CUS, TAP, EME, MQS, RAD, PRN, BAG… */
+  shape_code?: string;
+  /** Col: D, E, TW (top white), WH, OW, C6, YLO… */
+  colour?: string;
+  /** Cla: VS1, SI3, I1… (wins over the clarity in the description). */
+  clarity?: string;
+  /** Lab + Cert#: "IGI LG847601174", "GIA 1558888345". */
+  certificate?: string;
+  /** Not booked back yet (Ret 0): the carats are what was issued. */
+  open?: boolean;
 }
 
 /** What the stone memo did to one piece. */

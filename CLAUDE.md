@@ -29,13 +29,16 @@ side stones, cert, grade) and the clerk types the gross weight. Main WS has no
 weights (its Nt Wt column is empty), no labour, no USD/ct rates, no CVD/HPHT
 and no invoice-level figures.
 
-**Optional third input: the stone memo** — `AR<nnnnnn>.xlsx` memo-return
-reports from the diamond stock system (stones issued to Swan, one line per job:
-Memo #, Item # LGW…/W…, Desc "Oval Brilliant Cut D VS1 IGI (LG847601174)
-(LGD001 -CVD)", Ret Units = carats, Memo Units2 = pcs, Price = USD/ct, Ref No =
-job no.). Matched to pieces by Cust PO = Ref No and to studding rows by shape;
-it fills the USD/ct, colour & clarity, certificate and DIA DETAILS (CVD/HPHT).
-AR files dropped in the packing-list box are moved to it automatically.
+**Optional third input: the stone memo** from the diamond stock system — best
+as the **memo register `MEMO.xlsx`** (every memo to Swan, one row per memo
+line, 83 columns: Txn#, Pos, IT SS/PP, Item# LGW…/W…, Desc, StnType WHD/LGD/SAP…,
+Shp RND/OVL/PSH/TAP…, Col, Cla, Units issued, Ret booked back, Bal, QPrice =
+USD/ct, Ref# = job no., Lab + Cert#, Units2 = pcs). The older
+`AR<nnnnnn>.xlsx` memo-return reports (Memo #, Desc, Ret Units, Price, Ref No,
+Memo Units2) still work. Matched to pieces by Cust PO = Ref# / Ref No and to
+studding rows by shape; it fills the USD/ct, colour & clarity, certificate and
+DIA DETAILS (CVD/HPHT). Memo files dropped in the packing-list box are moved to
+it automatically.
 
 Typed by the clerk in the app: USD-per-ct for rows the stone memo doesn't
 cover, any certificate / grade still missing (stones register autofills repeats), buyer, bank,
@@ -78,7 +81,7 @@ src/
     sj50.ts                  SheetJS SJ-50 reader with shape auto-detection
     sdjjb.ts                 SDJ-JB vendor-invoice reader (labour rate)
     mainws.ts                Invoice Feed / Main WS .csv / Main File .xlsx reader (columns found by heading)
-    stonememo.ts             AR… memo-return report reader (columns found by heading)
+    stonememo.ts             stone memo reader: MEMO.xlsx register or AR… returns (layout and columns found by heading)
   generators/
     xlsx.ts                  ExcelJS workbook writer — biggest known gap lives here
   storage/
@@ -118,10 +121,10 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 81 tests (15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+- `npm test` — 87 tests (15 Main WS lookup + 33 Invoice Feed, incl. the Apps
   Script run in a node sandbox next to a made-up "other script" with the same
-  global names, + 16 stone memo — all on made-up rows, plus an SDJ-JB-060 +
-  AR180110/111 check that runs when those files are present). Reconciled to the cent against three manual
+  global names, + 22 stone memo — all on made-up rows, plus SDJ-JB-060 checks
+  against AR180110/111 and MEMO.xlsx that run when those files are present). Reconciled to the cent against three manual
   invoices: **EXP535** (C&F 9296.84), **EXP546**, and **EXP615** — the
   newest (29.10.2026), with AR derived from the gold rate and labour from the
   sheet, no hand values replayed. SDJ-JB-058's Packing List parses to 12
@@ -163,6 +166,10 @@ Verified:
 | One packing-list row can be several memo parcels at different prices (P00177 taper 0.72 ct = 0.37 @ 586.78 + 0.24 @ 657.60 + 0.11 @ 485.61) → split one row per price, pcs from the memo pro rata | AR180111 |
 | Memo "Ret Units2" / "Bal. Units2" are not piece counts in the export; pieces = Memo Units2 when the whole line came back | AR180110, AR180111 |
 | **The stone memo's Price is the USD/ct printed on the invoice** (DIA. RATE, CUSTOMS PL!AC). Filled as an editable value, shaded gold | Confirmed by the user, 2 Dec 2026; fits EXP615's typed stock prices (Round SI 295.00) |
+| In the memo register the price is **QPrice** (= the AR "Price"); NUP (USD) is amount ÷ carats rounded (71.00 vs 70.93) and CP (USD) is cost (302.84 vs 210.00) | MEMO.xlsx vs AR180110/111, every shared line |
+| Register **Cla wins over the description**: W090246 reads "SI2" but Cla is SI3, and EXP615 printed WHITE-SI3 @ 295.00. Col TW / WH print as WHITE, D/E/F as is | MEMO.xlsx, EXP615 M00334 |
+| Register Ref# is filled from SA180123 on; older lines carry the job at the start of Remarks ("1924-01 (1.80MM)") or in the description ("(1480)") | MEMO.xlsx |
+| A memo line not booked back yet (Ret 0) can already be in the shipment: 8057 and 7829 in SDJ-JB-060 were open on SA180168 → priced from Units issued, with a note to book the return | MEMO.xlsx vs SDJ-JB-060 |
 
 Manual-file inconsistencies the app deliberately does NOT copy: EXP535
 rounded gross weights to 2 dp ($0.96 total effect — the SJ-50's own net-wt
@@ -205,7 +212,7 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 | Persistence | ✅ re-generate replaces the earlier save; gold purchase + drawdown ledger; stones register with times_seen; base lock used per piece |
 | Main File | ✅ optional Main WS upload fills empty certificate / centre-grade cells (shaded blue), splits a shared centre-stone row, notes two-cert or carat mismatches, picks the buyer only when every piece has one ship-to; reproduces EXP615's certs and splits |
 | Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". The first install (27 Nov 2026) replaced the Main File's own "📦 PO Actions" menu: its `onOpen` and other global names clashed with the sheet's scripts (removing it restored them). The script is now namespaced in `DCInvoiceFeed`, declares no `onOpen`, and wraps the sheet's existing `onOpen` to add a separate "🧾 Invoice Feed" menu after it. It must be the LAST file in the editor list. Installed in the real Main File as its own file (Dec 2026) |
-| Stone memo | ✅ optional AR… upload (own box, or auto-moved from the packing-list box) fills empty USD/ct, grade, certificate and CVD/HPHT per studding row (rates shaded gold), splits a row the memo prices at several prices, notes carat / piece / certificate / lab-vs-natural mismatches, lists pieces with no memo line and memo jobs not in the shipment; SDJ-JB-060 + AR180110/111 → 15 of 17 pieces with stones fully priced |
+| Stone memo | ✅ optional MEMO.xlsx register or AR… returns (own box, or auto-moved from the packing-list box) fills empty USD/ct, grade, certificate and CVD/HPHT per studding row (rates shaded gold), splits a row the memo prices at several prices, notes carat / piece / certificate / lab-vs-natural mismatches and memos not booked back, lists pieces with no memo line and counts the memo's other jobs; SDJ-JB-060 + MEMO.xlsx → all 17 pieces with stones fully priced (the AR returns alone: 15) |
 | Tests | ✅ `npm test` (node:test via tsx) |
 
 ## What to do next (priority order)

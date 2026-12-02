@@ -179,7 +179,7 @@ export function UploadStep(props: {
       </Card>
 
       <Card icon={Gem} title="Stone memo"
-            desc={<>Optional. The <strong>AR…</strong> memo-return export from the stock system — the stones issued to Swan, one line per job no. It fills each stone row&apos;s <strong>USD/ct</strong>, colour &amp; clarity, certificate and CVD/HPHT.</>}>
+            desc={<>Optional. The <strong>memo export</strong> from the stock system — the memo register (<code>MEMO.xlsx</code>, every memo to Swan) or the <strong>AR…</strong> memo returns. Matched by job no., it fills each stone row&apos;s <strong>USD/ct</strong>, colour &amp; clarity, certificate and CVD/HPHT.</>}>
         <div
           className={clsx("dropzone compact", { drag: dragMemo })}
           role="button" tabIndex={0}
@@ -191,8 +191,8 @@ export function UploadStep(props: {
         >
           <div className="dropzone-icon"><UploadCloud size={20} /></div>
           <div>
-            <div className="dropzone-title">Drop the AR… files, or <u>browse</u></div>
-            <div className="hint-small">.xlsx · add every memo return for this shipment — lines are matched to pieces by job no. (Cust PO)</div>
+            <div className="dropzone-title">Drop MEMO.xlsx (or the AR… files), or <u>browse</u></div>
+            <div className="hint-small">.xlsx · lines are matched to pieces by job no. (Ref# = Cust PO); other jobs in the file are ignored</div>
           </div>
           <input ref={memoRef} type="file" accept=".xls,.xlsx" multiple
                  onChange={(e) => { addMemo(e.target.files); e.target.value = ""; }} />

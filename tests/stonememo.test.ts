@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import Decimal from "decimal.js";
 
 import { memoLinesFromGrid, parseStoneMemo } from "../src/parsers/stonememo";
-import { applyStoneMemo, parseStoneDesc, shapeFamily } from "../src/lib/stonememo";
+import { applyStoneMemo, describeLine, parseStoneDesc, shapeFamily } from "../src/lib/stonememo";
 import { parsePackingLists } from "../src/parsers/sj50";
 import type { DiamondDetail, JewelleryType, Piece, StoneMemoLine } from "../src/types";
 import { findSample } from "./helpers/reference";
@@ -180,6 +180,7 @@ describe("stone memo — pricing the pieces", () => {
     assert.match(pieces[1].memo!.notes![0], /No stone-memo line has job 9200/);
     assert.equal(pieces[2].memo, undefined);
     assert.deepEqual(summary.spare, ["5300-CJ0001: 1 line, 0.02 ct (SA900001)"]);
+    assert.equal(summary.spare_jobs, 1);
   });
 
   it("puts a centre stone and its same-shape side stones on the right rows", () => {
@@ -232,5 +233,113 @@ describe("stone memo — SDJ-JB-060 with AR180110 + AR180111", { skip: haveReal 
       const tot = (x: Piece) => [x.diamonds.reduce((s, r) => s + r.pcs, 0), x.diamonds.reduce((s, r) => s.plus(r.cts), new Decimal(0)).toFixed(3)];
       assert.deepEqual(tot(b), tot(a), a.cust_po ?? "");
     }
+  });
+});
+
+// ── the memo register (MEMO.xlsx): every memo to Swan, stone details in columns ──
+
+/** The register's headings that matter, in its order (it has 83; the rest are ignored). */
+const REG_HEAD = ["Com", "Partner", "AcNo", "Type", "Txn#", "Date", "Pos", "IT", "Item#", "Desc", "StnType", "Shp", "SzGrp", "Col", "Cla",
+  "Units", "Bill", "Ret", " Bal", "QFXC", "QPrice", "NUP (USD)", "NAMT (USD)", "CP (USD)", "Ref#", "Remarks", "Lab", "Cert#", "SPC", "Units2", "HRef#"];
+interface G { memo?: string; pos?: number; it?: string; item: string; desc: string; type: string; shp: string; col?: string; cla?: string;
+  units: number; ret?: number; price: number; nup?: number; cp?: number; job?: string; remarks?: string; lab?: string; cert?: string; pcs?: number }
+function regRow(g: G): unknown[] {
+  const c: unknown[] = REG_HEAD.map(() => "");
+  const set = (k: string, v: unknown) => { c[REG_HEAD.indexOf(k)] = v; };
+  const ret = g.ret ?? g.units;
+  set("Com", "DCR"); set("Partner", "Test Partner"); set("Type", "L"); set("Txn#", g.memo ?? "SA900100"); set("Date", "11/4/26");
+  set("Pos", g.pos ?? 1); set("IT", g.it ?? "PP"); set("Item#", g.item); set("Desc", g.desc); set("StnType", g.type); set("Shp", g.shp);
+  set("Col", g.col ?? ""); set("Cla", g.cla ?? ""); set("Units", g.units); set("Bill", 0); set("Ret", ret);
+  set(" Bal", Math.round((g.units - ret) * 100) / 100); set("QFXC", "USD"); set("QPrice", g.price);
+  set("NUP (USD)", g.nup ?? g.price); set("NAMT (USD)", Math.round(g.units * g.price * 100) / 100); set("CP (USD)", g.cp ?? g.price);
+  set("Ref#", g.job ?? ""); set("Remarks", g.remarks ?? ""); set("Lab", g.lab ?? ""); set("Cert#", g.cert ?? "");
+  set("SPC", g.pcs ? `${g.pcs} Pc(s)` : ""); set("Units2", g.pcs ?? 0); set("HRef#", g.type === "LGD" ? "LABGROWN" : "NATURAL");
+  return c;
+}
+const register = (rows: G[]) => memoLinesFromGrid([REG_HEAD, ...rows.map(regRow)], "MEMO.xlsx");
+
+const REG_CENTRE: G = { it: "SS", item: "LGW900200", desc: "Oval Brilliant Cut D VS1 IGI (LG111222333) (LGD001 -CVD)", type: "LGD", shp: "OVL",
+  col: "D", cla: "VS1", units: 2.03, price: 118.21, job: "9401", lab: "IGI", cert: "LG111222333", pcs: 1 };
+
+describe("stone memo — the memo register (MEMO.xlsx)", () => {
+  it("reads QPrice (not the rounded NUP or the cost price), Ret carats, Units2 pieces and the stone columns", () => {
+    const [l] = register([{ ...REG_CENTRE, nup: 118.2, cp: 150 }]);
+    assert.equal(l.memo, "SA900100");
+    assert.equal(l.job, "9401");
+    assert.equal(l.rate.toString(), "118.21");
+    assert.equal(l.cts.toString(), "2.03");
+    assert.equal(l.pcs, 1);
+    assert.deepEqual([l.stone_type, l.shape_code, l.colour, l.clarity, l.certificate, l.open], ["LGD", "OVL", "D", "VS1", "IGI LG111222333", false]);
+  });
+
+  it("counts a line not booked back yet at the carats issued, and a part-return pro rata", () => {
+    const [open, part] = register([
+      { item: "W900201", desc: "White Round D/Cut SI1", type: "WHD", shp: "RND", col: "TW", cla: "SI1", units: 0.1, ret: 0, price: 270, job: "9402", pcs: 17 },
+      { item: "W900202", desc: "White Taper Cut VS2", type: "WHD", shp: "TAP", col: "TW", cla: "VS2", units: 0.74, ret: 0.37, price: 586.78, job: "9403", pcs: 24 },
+    ]);
+    assert.deepEqual([open.cts.toString(), open.pcs, open.open], ["0.1", 17, true]);
+    assert.deepEqual([part.cts.toString(), part.pcs, part.pcs_estimated, part.open], ["0.37", 12, true, false]);
+  });
+
+  it("finds the job of older lines in Remarks or the description when Ref# is empty", () => {
+    const ls = register([
+      { item: "W1", desc: "White Round D/Cut SI2", type: "WHD", shp: "RND", units: 0.45, price: 280, remarks: "1607-02" },
+      { item: "W2", desc: "White Round D/Cut VS2", type: "LGD", shp: "RND", units: 0.14, price: 46.06, remarks: "1924-01 (1.80MM)" },
+      { item: "W3", desc: "White Round D/Cut SI2 (1480)", type: "WHD", shp: "RND", units: 0.18, price: 320, remarks: "1.20 MM" },
+      { item: "W4", desc: "White Round D/Cut SI2", type: "WHD", shp: "RND", units: 0.27, price: 280, remarks: "1.80*2.00 MM" },
+    ]);
+    assert.deepEqual(ls.map((l) => l.job), ["1607-02", "1924-01", "1480", ""]);
+  });
+
+  it("takes shape, grade and certificate from the columns — Cla wins over the description", () => {
+    const [centre, melee, brown, gem, gia] = register([
+      REG_CENTRE,
+      { item: "W900210", desc: "White Round D/Cut SI2", type: "WHD", shp: "RND", col: "TW", cla: "SI3", units: 0.19, price: 295, job: "9404", pcs: 52 },
+      { it: "SS", item: "W900211", desc: "Brown Round Cut SI1", type: "WHD", shp: "RND", col: "C6", cla: "SI1", units: 0.39, price: 436.5, job: "9405", pcs: 1 },
+      { item: "W900212", desc: "BLUE SAPPHIRE MARQUISE", type: "SAP", shp: "MQS", col: "BLU", units: 0.14, price: 29.51, job: "9406", pcs: 1 },
+      { it: "SS", item: "W900213", desc: "Long Cushion Cut E VS2 GIA (1234567890)", type: "WHD", shp: "CUS", col: "E", cla: "VS2", units: 0.54, price: 724.41, job: "9407", lab: "GIA", cert: "1234567890", pcs: 1 },
+    ]).map(describeLine);
+    assert.deepEqual(centre, { shape: "OVAL", grade: "D-VS1", certificates: ["IGI-LG111222333"], origin: "LGD001-CVD", labGrown: true });
+    assert.deepEqual([melee.shape, melee.grade, melee.labGrown], ["ROUND", "WHITE-SI3", false]);
+    assert.equal(brown.grade, "BROWN-SI1");
+    assert.deepEqual([gem.shape, gem.grade], ["COLOR STONE", null]);
+    assert.deepEqual([gia.shape, gia.grade, gia.certificates], ["CUSHION", "E-VS2", ["GIA-1234567890"]]);
+  });
+
+  it("prices pieces from it, notes lines not booked back, and only counts the other jobs", () => {
+    const others: G[] = Array.from({ length: 7 }, (_, i) => ({ item: `W8${i}`, desc: "White Round D/Cut SI2", type: "WHD", shp: "RND", units: 0.1, price: 280, job: `50${i}0` }));
+    const ps = [
+      piece("9401", "gold_studded_lgd", [d("OVAL", 1, "2.03")]),
+      piece("9402", "gold_studded_diamond", [d("ROUND", 17, "0.10")]),
+      piece("9408", "gold_studded_diamond", [d("BAGUETTE", 9, "0.47")]),
+    ];
+    const { pieces, summary } = applyStoneMemo(ps, register([
+      REG_CENTRE,
+      { memo: "SA900101", item: "W900201", desc: "White Round D/Cut SI1", type: "WHD", shp: "RND", col: "TW", cla: "SI1", units: 0.1, ret: 0, price: 270, job: "9402", pcs: 17 },
+      { item: "W900220", desc: "White Taper Baguette Cut VS2", type: "WHD", shp: "TAP", col: "TW", cla: "VS2", units: 0.47, price: 634.45, job: "9408", pcs: 9 },
+      ...others,
+    ]));
+    assert.deepEqual(pieces.map((p) => p.diamonds[0].rate_usd_per_ct?.toString()), ["118.21", "270", "634.45"]);
+    assert.equal(pieces[0].diamonds[0].certificate_no, "IGI-LG111222333");
+    assert.match(pieces[1].memo!.notes!.join(" "), /SA900101 isn't booked back yet/);
+    assert.deepEqual(pieces[2].memo!.notes, []);   // a taper parcel priced onto the packing list's baguette row
+    assert.equal(summary.matched, 3);
+    assert.equal(summary.spare_jobs, 7);
+    assert.equal(summary.spare.length, 5);
+  });
+});
+
+const MEMO = findSample("MEMO.xlsx");
+describe("stone memo — SDJ-JB-060 with MEMO.xlsx", { skip: PL && MEMO ? false : "sample files not found" }, () => {
+  it("prices every stone row of every piece, including the jobs the AR returns missed", async () => {
+    const blob = (f: string) => new Blob([fs.readFileSync(f)]);
+    const { pieces } = await parsePackingLists([{ file: blob(PL!), name: path.basename(PL!) }]);
+    const { pieces: out, summary } = applyStoneMemo(pieces, await parseStoneMemo(blob(MEMO!), "MEMO.xlsx"));
+    assert.equal(summary.matched, 17);
+    assert.deepEqual(summary.unmatched, []);
+    assert.equal(summary.certificates, 9);
+    assert.equal(summary.splits, 1);
+    for (const p of out) for (const r of p.diamonds) assert.ok(r.rate_usd_per_ct, `${p.cust_po} ${r.shape} has a rate`);
+    for (const job of ["8057", "7829"]) assert.match(out.find((p) => p.cust_po === job)!.memo!.notes!.join(" "), /isn't booked back yet/);
   });
 });

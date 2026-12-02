@@ -1,11 +1,13 @@
-/** Price the studding rows from the stock system's stone memo-return report
- *  ("AR180110.xlsx"). Pure functions — the sheet reader is parsers/stonememo.ts.
+/** Price the studding rows from the stock system's stone memos — the memo
+ *  register ("MEMO.xlsx") or a memo-return report ("AR180110.xlsx"). Pure
+ *  functions — the sheet reader is parsers/stonememo.ts.
  *
- *  Stones go to Swan on memo; when the finished pieces come back, the memo lines
- *  are returned in an AR… report. Each line carries the job no. (Ref No = the
- *  packing list's Cust PO), the stone ("Oval Brilliant Cut D VS1 IGI
- *  (LG847601174) (LGD001 -CVD)"), the carats and the USD/ct price — the one
- *  figure neither the packing list nor the Main File has. For each piece:
+ *  Stones go to Swan on memo and come back set in the finished pieces. Each memo
+ *  line carries the job no. (Ref# / Ref No = the packing list's Cust PO), the
+ *  stone (Shp / Col / Cla / Cert# columns, or "Oval Brilliant Cut D VS1 IGI
+ *  (LG847601174) (LGD001 -CVD)"), the carats and the USD/ct price (QPrice /
+ *  Price) — the one figure neither the packing list nor the Main File has, and
+ *  the rate the invoice prints. For each piece:
  *  - its job's memo lines are paired with its studding rows by shape;
  *  - only EMPTY rate / colour-clarity / certificate / DIA DETAILS cells are filled;
  *  - a row the memo prices at several prices (taper parcels from three sieves) is
@@ -78,6 +80,40 @@ export function parseStoneDesc(desc: string, item = ""): StoneDesc {
   return { shape: knownShape(t), grade, certificates: extractCertificates(desc ?? "", { certColumn: false, labGrown }), origin, labGrown };
 }
 
+/** Register shape codes (Shp) → family. Unknown codes fall back to the description. */
+const SHAPE_CODES: Record<string, string> = {
+  RND: "ROUND", OVL: "OVAL", PSH: "PEAR", CUS: "CUSHION", EME: "EMERALD", MQS: "MARQUISE", RAD: "RADIANT",
+  PRN: "PRINCESS", TAP: "TAPER", BAG: "BAGUETTE", HRT: "HEART", TRN: "TRILLION", TZS: "TRAPEZOID", TZB: "TRAPEZOID",
+  RSC: "ROSECUT", HMN: "HALF MOON", OCT: "OCTAGON", KTE: "KITE",
+};
+/** StnType codes of gemstones — on the packing list they are colour-stone rows. */
+const GEM_TYPES = new Set(["SAP", "RUB", "EME", "AMY", "PER", "OPL", "GAR", "TOP", "TAN", "TOU", "CIT", "GEM"]);
+const LAB_TYPES = new Set(["LGD", "LGF"]);
+/** Col codes printed as a word ("WHITE-SI3", as EXP615 does); D, E, F… print as is. */
+const COLOUR_CODES: Record<string, string> = { TW: "WHITE", WH: "WHITE", WHT: "WHITE", OW: "OFF WHITE", BR: "BROWN", TLB: "BROWN", YLO: "YELLOW" };
+
+/** A memo line's stone: from the register's columns where it has them (its Cla
+ *  wins over the description — W090246 reads "SI2" but Cla is SI3, and EXP615
+ *  printed WHITE-SI3), else from the description (memo returns). */
+export function describeLine(l: StoneMemoLine): StoneDesc {
+  const fromDesc = parseStoneDesc(l.desc, l.item);
+  if (!l.stone_type && !l.shape_code && !l.clarity && !l.certificate) return fromDesc;
+  if (l.stone_type && GEM_TYPES.has(l.stone_type)) return { shape: "COLOR STONE", grade: null, certificates: [], origin: null, labGrown: false };
+  const labGrown = l.stone_type ? LAB_TYPES.has(l.stone_type) : fromDesc.labGrown;
+  const shape = (l.shape_code && SHAPE_CODES[l.shape_code]) || fromDesc.shape;
+  let grade = fromDesc.grade;
+  if (l.clarity) {
+    const c = l.colour ?? "";
+    const word = /^[D-Z](-[D-Z])?$/.test(c) ? c : COLOUR_CODES[c] ?? COLOUR_WORD.exec(l.desc.toUpperCase())?.[1] ?? c;
+    grade = word ? `${word}-${l.clarity}` : l.clarity;
+  }
+  const certificates = l.certificate ? extractCertificates(l.certificate, { certColumn: true, labGrown }) : fromDesc.certificates;
+  return { shape, grade, certificates, origin: fromDesc.origin, labGrown };
+}
+
+/** A shape family the packing list may file under its neighbour. */
+const NEAR: Record<string, string> = { TAPER: "BAGUETTE", BAGUETTE: "TAPER" };
+
 // ── pairing memo lines with studding rows ────────────────────────────────────
 
 export interface StoneMemoSummary {
@@ -93,8 +129,10 @@ export interface StoneMemoSummary {
   origins: number;
   /** Rows split because the memo prices them at more than one price. */
   splits: number;
-  /** Memo jobs that aren't on any loaded piece: "5343-CJ0010: 4 lines, 1.41 ct (SA180149)". */
+  /** Memo jobs that aren't on any loaded piece (the first few): "5343-CJ0010: 4 lines, 1.41 ct (SA180149)". */
   spare: string[];
+  /** How many memo jobs aren't on any loaded piece — the register holds every job sent to Swan. */
+  spare_jobs: number;
   /** Pieces with a note to look at. */
   toCheck: number;
 }
@@ -234,11 +272,11 @@ export function applyStoneMemo(pieces: Piece[], lines: StoneMemoLine[]): { piece
   const byJob = new Map<string, Line[]>();
   for (const l of uniq) {
     const k = key(l.job);
-    if (k) byJob.set(k, [...(byJob.get(k) ?? []), { l, d: parseStoneDesc(l.desc, l.item) }]);
+    if (k) byJob.set(k, [...(byJob.get(k) ?? []), { l, d: describeLine(l) }]);
   }
   const summary: StoneMemoSummary = {
     files: [...new Set(uniq.map((l) => l.file))], lines: uniq.length, matched: 0, unmatched: [],
-    rates: 0, certificates: 0, grades: 0, origins: 0, splits: 0, spare: [], toCheck: 0,
+    rates: 0, certificates: 0, grades: 0, origins: 0, splits: 0, spare: [], spare_jobs: 0, toCheck: 0,
   };
   const used = new Set<string>();
 
@@ -268,7 +306,8 @@ export function applyStoneMemo(pieces: Piece[], lines: StoneMemoLine[]): { piece
     const byShape = new Map<string, Line[]>();
     for (const x of mine) byShape.set(x.d.shape ?? "?", [...(byShape.get(x.d.shape ?? "?") ?? []), x]);
     for (const [fam, xs] of byShape) {
-      const idxs = p.diamonds.map((_, i) => i).filter((i) => shapeFamily(p.diamonds[i].shape) === fam);
+      let idxs = p.diamonds.map((_, i) => i).filter((i) => shapeFamily(p.diamonds[i].shape) === fam);
+      if (!idxs.length && NEAR[fam]) idxs = p.diamonds.map((_, i) => i).filter((i) => shapeFamily(p.diamonds[i].shape) === NEAR[fam]);
       const what = xs.map((x) => `${x.l.desc} ${ct(x.l.cts)} ct`).join("; ");
       if (fam === "?" || !idxs.length) {
         notes.push(`The memo has ${what} for this job, but there's no ${fam === "?" ? "row for that shape" : `${fam} row`} here — price it by hand.`);
@@ -289,6 +328,10 @@ export function applyStoneMemo(pieces: Piece[], lines: StoneMemoLine[]): { piece
     }
 
     const diamonds = p.diamonds.flatMap((d, i) => (plan.has(i) ? fillRow(d, plan.get(i)!, notes, n) : [d]));
+    const open = [...new Set(mine.filter((x) => x.l.open).map((x) => x.l.memo))];
+    if (open.length) {
+      notes.push(`Memo ${open.join(", ")} isn't booked back yet in the stock system — priced from the carats issued. Return it once the piece ships.`);
+    }
     summary.rates += n.rates;
     summary.certificates += n.certificates;
     summary.grades += n.grades;
@@ -303,6 +346,8 @@ export function applyStoneMemo(pieces: Piece[], lines: StoneMemoLine[]): { piece
 
   for (const [job, xs] of byJob) {
     if (used.has(job)) continue;
+    summary.spare_jobs++;
+    if (summary.spare.length >= 5) continue;
     const memos = [...new Set(xs.map((x) => x.l.memo))].join(", ");
     summary.spare.push(`${xs[0].l.job}: ${xs.length} line${xs.length === 1 ? "" : "s"}, ${ct(sum(xs.map((x) => x.l.cts)))} ct (${memos})`);
   }
