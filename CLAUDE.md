@@ -121,7 +121,7 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 87 tests (15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+- `npm test` — 91 tests (4 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
   Script run in a node sandbox next to a made-up "other script" with the same
   global names, + 22 stone memo — all on made-up rows, plus SDJ-JB-060 checks
   against AR180110/111 and MEMO.xlsx that run when those files are present). Reconciled to the cent against three manual
@@ -282,6 +282,13 @@ npm run local-run -- <sj50.xls> [more.xls] [--ref <manual.xls> --ref-gross] [--o
   `VITE_BUCKET_RAW_SJ50`, `VITE_BUCKET_VENDOR_SDJJB`,
   `VITE_BUCKET_GENERATED`.
 - `netlify.toml` sets SPA fallback + CSP.
+- **`/sb/*` → Supabase.** Some networks block `*.supabase.co`; sign-in there
+  says "Failed to fetch" (a second device, Dec 2026). The build writes
+  `dist/_redirects` with `/sb/*  <VITE_SUPABASE_URL>/:splat  200!` (vite.config.ts;
+  Vite's dev server proxies /sb the same way). `src/supabase.ts` probes
+  `/auth/v1/health` once per tab: directly if Supabase answers, else every
+  request — and signed download links — go through `/sb`
+  (`src/lib/supabaseRoute.ts`). Normal networks are unchanged.
 
 ## Testing against real data
 

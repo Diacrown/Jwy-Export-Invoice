@@ -1,7 +1,7 @@
 /** Invoice persistence: save (or re-save) a generated invoice, persist the
  *  files, keep the gold-purchase ledger and stones register up to date. */
 import type Decimal from "decimal.js";
-import { supabase, BUCKET_GENERATED, BUCKET_RAW_SJ50, BUCKET_VENDOR } from "../supabase";
+import { supabase, reachableUrl, BUCKET_GENERATED, BUCKET_RAW_SJ50, BUCKET_VENDOR } from "../supabase";
 import type { GoldDrawdown, Lot, PerInvoiceInputs } from "../types";
 import { explainDbError } from "./settings";
 
@@ -299,5 +299,5 @@ export async function listRecentInvoices(limit = 50) {
 export async function getGeneratedFileUrl(path: string): Promise<string> {
   const { data, error } = await supabase.storage.from(BUCKET_GENERATED).createSignedUrl(path, 60 * 60);
   if (error) throw error;
-  return data.signedUrl;
+  return reachableUrl(data.signedUrl);
 }

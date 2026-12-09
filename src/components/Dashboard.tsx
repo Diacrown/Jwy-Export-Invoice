@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { Ban, Download, FilePlus2, Hash, ReceiptText, Search, Wallet } from "lucide-react";
-import { supabase, BUCKET_GENERATED } from "../supabase";
+import { supabase, reachableUrl, BUCKET_GENERATED } from "../supabase";
 import { useToast } from "./Toast";
 import { Empty, SkelRows } from "./Skeleton";
 import { Badge, ConfirmDialog, Kpi, fmtDate, fmtInr, fmtUsd, plural } from "./ui";
@@ -65,7 +65,7 @@ export function Dashboard(props: { onNew: () => void; hasDraft: boolean; canEdit
     try {
       const { data, error } = await supabase.storage.from(BUCKET_GENERATED).createSignedUrl(row.generated_xlsx_path, 60 * 60);
       if (error) throw error;
-      window.open(data.signedUrl, "_blank");
+      window.open(await reachableUrl(data.signedUrl), "_blank");
     } catch (e) {
       toast.error("Download failed", (e as Error).message);
     }
