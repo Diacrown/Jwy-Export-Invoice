@@ -258,8 +258,26 @@ export interface LotTotals {
   value_addition_ratio: Decimal;
 }
 
+/** How a lot's pieces were made: printed in the lot block (HANDCRAFTED /
+ *  MECHANIZED) and it sets the lot's wastage ceiling (HSN norms PDF). */
+export type LotMode = "handcrafted" | "mechanized";
+
+/** What the clerk set for one lot on the Details step. Unset = automatic. */
+export interface LotSetting {
+  mode?: LotMode;
+  /** Wastage as a fraction (0.04). */
+  wastage_pct?: Decimal | null;
+  /** ₹/g for every piece of the lot, in place of each piece's own rate. */
+  labour_rate_inr_per_gm?: Decimal | null;
+}
+
 export interface Lot {
   lot_no: number;
+  /** Stable grouping key "18|gold_studded_lgd|" — lot settings are kept by it. */
+  key: string;
+  mode: LotMode;
+  /** The lot-wide labour rate, when the clerk set one (it is also on each piece). */
+  labour_rate_inr_per_gm?: Decimal | null;
   /** KT number only ('9' | '14' | '18') — 18K and 18K-PD share a lot. */
   kt: string;
   color: string;
@@ -374,6 +392,8 @@ export interface HsnEntry {
   code: string;
   description_tail: string;
   max_wastage_handcrafted: number;
+  /** Not in the database yet — lib/grouping.ts falls back to the HSN norms PDF. */
+  max_wastage_mechanized?: number;
   min_value_addition: number;
 }
 

@@ -14,7 +14,10 @@ import { applyMainFile, isFeed } from "./lib/mainfeed";
 import { isStoneMemo, parseStoneMemo } from "./parsers/stonememo";
 import { applyStoneMemo, type StoneMemoSummary } from "./lib/stonememo";
 import { groupPiecesIntoLots } from "./lib/grouping";
-import { computeLotTotals, defaultBaseGoldRate, grandTotalCf, grandTotalInr, pureGoldUsedGm, withGrossRounded, DEFAULT_BASE_GOLD_LOCK_RATIO } from "./lib/calculations";
+import {
+  addonToReachFloor, computeLotTotals, defaultBaseGoldRate, grandTotalCf, grandTotalInr, pureGoldUsedGm, valueAdditionFloor,
+  withGrossRounded, DEFAULT_BASE_GOLD_LOCK_RATIO,
+} from "./lib/calculations";
 import { isBlocked, runAll } from "./lib/validators";
 import { generateXlsx } from "./generators/xlsx";
 import { loadGoldLedger, saveInvoice } from "./storage/invoices";
@@ -29,7 +32,7 @@ import { DetailsStep } from "./components/steps/DetailsStep";
 import { ReviewStep, type Ledger } from "./components/steps/ReviewStep";
 import { GenerateStep, type GenerateResult } from "./components/steps/GenerateStep";
 import {
-  STEPS, dec, initialForm, isNum, marketSuffix, missingRates, missingWeight, validateForm,
+  STEPS, dec, initialForm, isNum, lotSettingsFromForm, marketSuffix, missingRates, missingWeight, validateForm,
   type FormErrors, type FormState, type Step,
 } from "./components/steps/form";
 
@@ -136,6 +139,13 @@ function AppInner() {
   const buyerHint = useMemo(() => (buyers.length ? suggestBuyer(included, buyers) : null), [included, buyers]);
   const ratesMissing = useMemo(() => included.reduce((a, p) => a + missingRates(p), 0), [included]);
   const weightsMissing = useMemo(() => included.filter(missingWeight).length, [included]);
+  // The lots as they stand, for the per-lot settings on the Details step (no totals yet).
+  const lotSettings = useMemo(() => lotSettingsFromForm(form.lots), [form.lots]);
+  const draftLots = useMemo(() => {
+    if (!settings || !hsnTable) return [];
+    try { return groupPiecesIntoLots(included, hsnTable, new Decimal(settings.default_wastage_pct), null, lotSettings); }
+    catch { return []; }
+  }, [included, settings, hsnTable, lotSettings]);
   // Base-lock rate: typed value, else gold rate × ratio (EXP535 139.395, EXP615 135.176).
   const lockRatio = settings?.base_gold_lock_ratio ?? DEFAULT_BASE_GOLD_LOCK_RATIO;
   const autoBaseRate = isNum(form.gold_rate_usd_per_troy_oz) ? defaultBaseGoldRate(new Decimal(form.gold_rate_usd_per_troy_oz), lockRatio) : null;
@@ -426,9 +436,11 @@ function AppInner() {
     };
   }
 
-  async function doPreview() {
+  /** Totals + checks. `next` = pieces just changed (the add-on fix), before state catches up. */
+  async function doPreview(next?: Piece[]) {
+    const incl = next ? next.filter((p) => !excluded.has(p.stock_no)) : included;
     if (!settings || !hsnTable) { toast.warn("Settings are still loading", "Try again in a moment."); return; }
-    if (!included.length) { toast.warn("No pieces selected", "Include at least one piece on the Pieces step."); return; }
+    if (!incl.length) { toast.warn("No pieces selected", "Include at least one piece on the Pieces step."); return; }
     const errs = validateForm(form);
     setShowErrors(Object.keys(errs).length > 0);
     if (Object.keys(errs).length) {
@@ -445,8 +457,8 @@ function AppInner() {
       if (buyer && !inputs.preferential_agreement_text && buyer.default_preferential_agreement) {
         inputs.preferential_agreement_text = buyer.default_preferential_agreement;
       }
-      const prepared = withGrossRounded(included, form.round_gross_2dp);
-      const grouped = groupPiecesIntoLots(prepared, hsnTable, new Decimal(settings.default_wastage_pct), inputs.wastage_pct_override);
+      const prepared = withGrossRounded(incl, form.round_gross_2dp);
+      const grouped = groupPiecesIntoLots(prepared, hsnTable, new Decimal(settings.default_wastage_pct), inputs.wastage_pct_override, lotSettings);
       for (const lot of grouped) {
         computeLotTotals({
           lot,
@@ -492,6 +504,22 @@ function AppInner() {
     } finally {
       setPreviewBusy(false);
     }
+  }
+
+  /** Review's one-click fix for a lot under 7 % value addition: raise every piece's
+   *  MFG add-on (AZ) in that lot by the smallest whole cent that gets it there. */
+  async function raiseLotAddon(lotNo: number) {
+    const lot = lots.find((l) => l.lot_no === lotNo);
+    if (!lot?.totals || !hsnTable || !settings) return;
+    const floor = valueAdditionFloor(hsnTable[lot.jewellery_type]);
+    const delta = addonToReachFloor(lot.totals, lot.pieces.length, floor);
+    if (!delta.gt(0)) return;
+    const inLot = new Set(lot.pieces.map((p) => p.stock_no));
+    const base = new Decimal(settings.mfg_fixed_addon_usd);
+    const next = pieces.map((p) => (inLot.has(p.stock_no) ? { ...p, fixed_addon_usd: (p.fixed_addon_usd ?? base).add(delta) } : p));
+    setPieces(next); setPieceVersion((v) => v + 1);
+    toast.success(`Lot ${lotNo} add-on raised`, `+${fmtUsd(delta)} on each of its ${plural(lot.pieces.length, "piece")}, to reach ${floor.mul(100).toFixed(2)} % value addition.`);
+    await doPreview(next);
   }
 
   async function doGenerate() {
@@ -671,7 +699,7 @@ function AppInner() {
     actionBar = (
       <ActionBar stats={<>{piecesStat}{ratesStat}</>}>
         {back}
-        <button className="btn primary" onClick={doPreview} disabled={previewBusy}>
+        <button className="btn primary" onClick={() => doPreview()} disabled={previewBusy}>
           {previewBusy ? <><Spinner /> Calculating…</> : <><Calculator size={16} /> Preview totals <Kbd /></>}
         </button>
       </ActionBar>
@@ -749,9 +777,11 @@ function AppInner() {
               )}
               {step === "details" && (
                 <DetailsStep form={form} setForm={(f) => { setForm(f); invalidate(); }} errors={showErrors ? liveFormErrors : NO_ERRORS}
-                             settings={settings} autoBaseRate={autoBaseRate} lockRatio={lockRatio} buyerHint={buyerHint} />
+                             settings={settings} autoBaseRate={autoBaseRate} lockRatio={lockRatio} buyerHint={buyerHint}
+                             lots={draftLots} hsnTable={hsnTable} />
               )}
-              {step === "review" && <ReviewStep lots={lots} totals={totals} report={report} ledger={ledger} inrRate={form.inr_usd_rate} />}
+              {step === "review" && <ReviewStep lots={lots} totals={totals} report={report} ledger={ledger} inrRate={form.inr_usd_rate}
+                                                hsnTable={hsnTable} onRaiseAddon={raiseLotAddon} busy={previewBusy} />}
               {step === "generate" && (
                 <GenerateStep result={result} canEdit={canEdit} invoiceNumber={form.invoice_number.trim().toUpperCase()}
                               onNewInvoice={startNew} onViewInvoices={() => setView("invoices")} />

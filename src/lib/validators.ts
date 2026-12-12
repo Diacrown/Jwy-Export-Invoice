@@ -6,6 +6,10 @@ import type {
   ValidationFinding, ValidationReport,
 } from "../types";
 import { ktNumber } from "./mappings";
+import { maxWastage } from "./grouping";
+import { valueAdditionFloor } from "./calculations";
+
+const pct = (d: Decimal) => `${d.mul(100).toFixed(2)}%`;
 
 interface Ctx {
   pieces: Piece[];
@@ -78,33 +82,32 @@ export function runAll(ctx: Ctx): ValidationReport {
       : `Studding rows don't add up to the packing list on ${bad4.length} piece(s)`,
     bad4.length ? { mismatches: bad4 } : undefined));
 
-  // V5 wastage ceiling (per lot — mounting lots carry 2 %, studded 4 %)
-  const offenders5: unknown[] = [];
+  // V5 wastage ceiling, per lot and per how it was made (HSN norms PDF:
+  // handcrafted studded 4 %, mounting 2 %; mechanized studded 2.8 %, mounting 0.4 %)
+  const offenders5: { lot: number; mode: string; hsn: string; wastage: string; max: string }[] = [];
   for (const l of ctx.lots) {
     const hsn = ctx.hsnTable[l.jewellery_type];
-    if (l.wastage_pct.gt(new Decimal(hsn.max_wastage_handcrafted)))
-      offenders5.push({ lot: l.lot_no, hsn: hsn.code, wastage: l.wastage_pct.toFixed(4), max: hsn.max_wastage_handcrafted });
+    const max = maxWastage(hsn, l.mode ?? "handcrafted");
+    if (l.wastage_pct.gt(max))
+      offenders5.push({ lot: l.lot_no, mode: l.mode ?? "handcrafted", hsn: hsn.code, wastage: pct(l.wastage_pct), max: pct(max) });
   }
   F.push(finding("V5", "hard", offenders5.length === 0,
     offenders5.length === 0 ? "Wastage within HSN max on every lot"
-      : `Wastage exceeds HSN max on ${offenders5.length} lot(s)`,
+      : `Wastage over the HSN max on ${offenders5.map((o) => `lot ${o.lot} (${o.wastage}, ${o.mode} max ${o.max})`).join(", ")}`,
     offenders5.length ? { offenders: offenders5 } : undefined));
 
-  // V6 value-addition floor
-  const offenders6: unknown[] = [];
+  // V6 value-addition floor: the HSN norm, and never under 7 % (company rule)
+  const offenders6: { lot: number; hsn: string; actual: string; min: string }[] = [];
   for (const l of ctx.lots) {
     if (!l.totals) continue;
     const hsn = ctx.hsnTable[l.jewellery_type];
-    if (l.totals.value_addition_ratio.lt(new Decimal(hsn.min_value_addition)))
-      offenders6.push({
-        lot: l.lot_no, hsn: hsn.code,
-        actual: l.totals.value_addition_ratio.mul(100).toFixed(2) + "%",
-        min: (hsn.min_value_addition * 100).toFixed(2) + "%",
-      });
+    const floor = valueAdditionFloor(hsn);
+    if (l.totals.value_addition_ratio.lt(floor))
+      offenders6.push({ lot: l.lot_no, hsn: hsn.code, actual: pct(l.totals.value_addition_ratio), min: pct(floor) });
   }
   F.push(finding("V6", "hard", offenders6.length === 0,
-    offenders6.length === 0 ? "Value addition ≥ HSN min on all lots"
-      : `Value addition below HSN floor on ${offenders6.length} lot(s)`,
+    offenders6.length === 0 ? "Value addition at least 7 % (and the HSN minimum) on every lot"
+      : `Value addition under ${offenders6[0].min} on ${offenders6.map((o) => `lot ${o.lot} (${o.actual})`).join(", ")} — raise the add-on on Review`,
     offenders6.length ? { offenders: offenders6 } : undefined));
 
   // V7 — by construction: AK = ROUND(BA,2) is written as a live formula

@@ -121,7 +121,7 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 91 tests (4 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+- `npm test` — 101 tests (10 per-lot settings + 7 % rule, 4 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
   Script run in a node sandbox next to a made-up "other script" with the same
   global names, + 22 stone memo — all on made-up rows, plus SDJ-JB-060 checks
   against AR180110/111 and MEMO.xlsx that run when those files are present). Reconciled to the cent against three manual
@@ -170,6 +170,9 @@ Verified:
 | Register **Cla wins over the description**: W090246 reads "SI2" but Cla is SI3, and EXP615 printed WHITE-SI3 @ 295.00. Col TW / WH print as WHITE, D/E/F as is | MEMO.xlsx, EXP615 M00334 |
 | Register Ref# is filled from SA180123 on; older lines carry the job at the start of Remarks ("1924-01 (1.80MM)") or in the description ("(1480)") | MEMO.xlsx |
 | A memo line not booked back yet (Ret 0) can already be in the shipment: 8057 and 7829 in SDJ-JB-060 were open on SA180168 → priced from Units issued, with a note to book the return | MEMO.xlsx vs SDJ-JB-060 |
+| Each lot is **HANDCRAFTED or MECHANIZED**, printed in the lot block (INVOICE!H, the "UOM" row). A mechanized lot's wastage ceiling is the norms' mechanized column: studded 2.8 %, plain 0.9 %, mounting 0.4 % (handcrafted 4 / 2.25 / 2 %) — `lib/grouping.ts` MECHANIZED_MAX_WASTAGE until the HSN table has its own column | HSN norms PDF (ITC-HS 04.02.2025); Accounts' notes, Dec 2026. Every manual invoice so far printed HANDCRAFTED |
+| **Value addition ≥ 7 % on every lot** (company rule) — stricter than the HSN minimum for mounting 2.5 %, plain 3.5 %, colour stone 6 %. V6 blocks; Review's "Raise add-on to 7%" adds the smallest whole cent to each piece's MFG add-on (AZ) in that lot | Accounts' notes, Dec 2026; every manual lot already ≥ 7 % (lowest EXP602 lot 1, 7.50 %) |
+| Wastage % and labour ₹/g can be set **per lot** (Details → Lots). A lot's labour rate replaces every piece's own rate in that lot (Swan's Labour column / Settings); "Apply to all lots" copies it. The old "wastage override (all lots)" field is gone | Accounts' notes, Dec 2026 |
 
 Manual-file inconsistencies the app deliberately does NOT copy: EXP535
 rounded gross weights to 2 dp ($0.96 total effect — the SJ-50's own net-wt
@@ -192,6 +195,10 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 3c. **Precious stone + mined diamonds on one piece** (SDJ-JB-058 B00469-R,
    "Mined, Precious gemstone Studded") is classed as studded-with-diamonds
    (HSN 71131913); the ruby sits in the studding rows as PRECIOUS STONE.
+3d. **Buyer's order no. per lot, "as per Swan file"** — which column of Swan's
+   packing list (Cust PO / style no. / bag no. / Swan invoice no.)? Accounts
+   to confirm. Today it is one invoice-level field (INVOICE!I7), and every
+   manual invoice left it blank.
 4. **Diamond India purchase invoice format** — still no sample, so gold rate
    / purity / invoice no. are typed on the form.
 5. **Byte-identical output is not achievable** (ExcelJS ≠ Excel, and the
@@ -213,6 +220,7 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 | Main File | ✅ optional Main WS upload fills empty certificate / centre-grade cells (shaded blue), splits a shared centre-stone row, notes two-cert or carat mismatches, picks the buyer only when every piece has one ship-to; reproduces EXP615's certs and splits |
 | Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". The first install (27 Nov 2026) replaced the Main File's own "📦 PO Actions" menu: its `onOpen` and other global names clashed with the sheet's scripts (removing it restored them). The script is now namespaced in `DCInvoiceFeed`, declares no `onOpen`, and wraps the sheet's existing `onOpen` to add a separate "🧾 Invoice Feed" menu after it. It must be the LAST file in the editor list. Installed in the real Main File as its own file (Dec 2026) |
 | Stone memo | ✅ optional MEMO.xlsx register or AR… returns (own box, or auto-moved from the packing-list box) fills empty USD/ct, grade, certificate and CVD/HPHT per studding row (rates shaded gold), splits a row the memo prices at several prices, notes carat / piece / certificate / lab-vs-natural mismatches and memos not booked back, lists pieces with no memo line and counts the memo's other jobs; SDJ-JB-060 + MEMO.xlsx → all 17 pieces with stones fully priced (the AR returns alone: 15) |
+| Lots | ✅ Details → Lots: per lot Handcrafted / Mechanized (printed on the invoice, sets the wastage ceiling), wastage % and a lot-wide labour rate with "apply to all lots"; V5 checks wastage against the lot's own ceiling; V6 enforces 7 % value addition with a one-click add-on fix on Review |
 | Tests | ✅ `npm test` (node:test via tsx) |
 
 ## What to do next (priority order)

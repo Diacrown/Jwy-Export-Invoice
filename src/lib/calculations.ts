@@ -110,6 +110,27 @@ export function valueAdditionRatio(mfg: Decimal, gold: Decimal, studding: Decima
   return mfg.div(denom);
 }
 
+/** Company rule (Dec 2026): every lot's value addition must reach 7 %, even where
+ *  the HSN norm is lower (plain 3.5 %, mounting 2.5 %, colour stone 6 %). Every
+ *  manual invoice already did — the lowest was EXP602 lot 1 at 7.50 %. */
+export const COMPULSORY_VALUE_ADDITION = new Decimal("0.07");
+
+/** A lot's value-addition floor: the HSN norm or 7 %, whichever is higher. */
+export function valueAdditionFloor(hsn?: { min_value_addition: number } | null): Decimal {
+  return Decimal.max(new Decimal(hsn?.min_value_addition ?? 0), COMPULSORY_VALUE_ADDITION);
+}
+
+/** What to add to every piece's MFG add-on (AZ) for a lot to reach `floor`: the
+ *  smallest whole cent per piece row, 0 when the lot is already there. A whole-cent
+ *  rise in AZ raises MFG (AK = ROUND(BA, 2)) by exactly that much and leaves gold
+ *  and studding — the denominator — as they are. */
+export function addonToReachFloor(totals: LotTotals, pieceRows: number, floor: Decimal): Decimal {
+  const denom = totals.gold_value_usd.add(totals.diamond_value_usd).add(totals.stone_value_usd);
+  const short = floor.mul(denom).sub(totals.mfg_cost_usd);
+  if (pieceRows <= 0 || !short.gt(0)) return ZERO;
+  return short.div(pieceRows).toDecimalPlaces(2, Decimal.ROUND_UP);
+}
+
 export interface CalcParams {
   gold_rate_usd_per_troy_oz: Decimal;
   gold_purity: Decimal;

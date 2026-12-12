@@ -1,6 +1,6 @@
 /** Per-invoice form state, its validation, and small helpers shared by the wizard steps. */
 import Decimal from "decimal.js";
-import type { Piece } from "../../types";
+import type { LotMode, LotSetting, Piece } from "../../types";
 
 export type Step = "upload" | "pieces" | "details" | "review" | "generate";
 export const STEPS: { key: Step; label: string }[] = [
@@ -10,6 +10,15 @@ export const STEPS: { key: Step; label: string }[] = [
   { key: "review", label: "Review" },
   { key: "generate", label: "Generate" },
 ];
+
+/** What the clerk typed for one lot on the Details step (blank = automatic). */
+export interface LotForm {
+  mode: LotMode;
+  /** Wastage in percent, "4" or "2.8". */
+  wastage: string;
+  /** ₹ per gram for every piece of the lot. */
+  labour: string;
+}
 
 export interface FormState {
   invoice_number: string;
@@ -48,6 +57,8 @@ export interface FormState {
   round_gross_2dp: boolean;
   /** Round the derived base lock (AR) to 2 dp like EXP570/615 (EXP535 did not). */
   round_base_lock_2dp: boolean;
+  /** Per-lot settings, keyed by the lot key (lib/grouping.ts lotKey). */
+  lots: Record<string, LotForm>;
 }
 
 export const today = () => new Date().toISOString().slice(0, 10);
@@ -65,7 +76,35 @@ export const initialForm = (): FormState => ({
   wastage_pct_override: "", discount_usd: "0", freight_usd: "0", insurance_usd: "0", commission_usd: "0",
   round_gross_2dp: true,
   round_base_lock_2dp: true,
+  lots: {},
 });
+
+export const blankLot = (): LotForm => ({ mode: "handcrafted", wastage: "", labour: "" });
+
+/** Problems with what was typed for each lot. */
+export function lotFormErrors(lots: Record<string, LotForm>): Record<string, { wastage?: string; labour?: string }> {
+  const out: Record<string, { wastage?: string; labour?: string }> = {};
+  for (const [key, l] of Object.entries(lots)) {
+    const e: { wastage?: string; labour?: string } = {};
+    if (l.wastage.trim() && !(Number(l.wastage) > 0 && Number(l.wastage) <= 20)) e.wastage = "A percent, e.g. 4 or 2.8";
+    if (l.labour.trim() && !(Number(l.labour) > 0)) e.labour = "₹ per gram, more than 0";
+    if (e.wastage || e.labour) out[key] = e;
+  }
+  return out;
+}
+
+/** The lot settings the calculation uses (percent → fraction). */
+export function lotSettingsFromForm(lots: Record<string, LotForm>): Record<string, LotSetting> {
+  const out: Record<string, LotSetting> = {};
+  for (const [key, l] of Object.entries(lots)) {
+    out[key] = {
+      mode: l.mode,
+      wastage_pct: isNum(l.wastage) ? new Decimal(l.wastage.trim()).div(100) : null,
+      labour_rate_inr_per_gm: isNum(l.labour) ? new Decimal(l.labour.trim()) : null,
+    };
+  }
+  return out;
+}
 
 export type FormErrors = Partial<Record<keyof FormState, string>>;
 
@@ -96,11 +135,12 @@ export function validateForm(f: FormState): FormErrors {
   for (const k of ["discount_usd", "freight_usd", "insurance_usd", "commission_usd", "gold_opening_stock_gm"] as const) {
     if (f[k].trim() && !(Number(f[k]) >= 0)) e[k] = "Can't be negative";
   }
+  if (Object.keys(lotFormErrors(f.lots)).length) e.lots = "Check the lot settings";
   return e;
 }
 
 /** Fields that live in the collapsed "Advanced" card on the Details step. */
-export const ADVANCED_FIELDS: (keyof FormState)[] = ["base_gold_rate_usd_per_gm", "wastage_pct_override"];
+export const ADVANCED_FIELDS: (keyof FormState)[] = ["base_gold_rate_usd_per_gm"];
 
 /** Market tag used in the manual file names: "(S-JEW)", "(B-JEW)", "(UK-JEW)". */
 export function marketSuffix(city: string, country: string): string | null {

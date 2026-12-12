@@ -354,7 +354,8 @@ function writeInvoice(S: Sheet, args: GenerateArgs, L: InvLayout, C: CplLayout) 
     S.v(`D${h + 2}`, lot.description, { bold: true });
     S.v(`I${h + 3}`, "GROSS  WT. GMS.", { bold: true }); S.v(`L${h + 3}`, "US $ / GM", { bold: true }); S.v(`O${h + 3}`, "US$", { bold: true });
     S.v(`B${h + 4}`, "ITEM", { bold: true }); S.v(`D${h + 4}`, "KT", { bold: true }); S.v(`E${h + 4}`, "QTY.", { bold: true });
-    S.v(`F${h + 4}`, "UOM", { bold: true }); S.v(`H${h + 4}`, settings.handcrafted_text, { bold: true });
+    S.v(`F${h + 4}`, "UOM", { bold: true });
+    S.v(`H${h + 4}`, lot.mode === "mechanized" ? "MECHANIZED" : settings.handcrafted_text, { bold: true });
     S.f(`I${h + 4}`, `'CUSTOMS PL'!J${c.total}`, num(t.gross_wt), FMT_WT);
 
     // one item row per item type (EXP553 lot 3: RING ×3 + PENDANT ×1)

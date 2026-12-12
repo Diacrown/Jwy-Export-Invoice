@@ -2,11 +2,12 @@
 import { useState } from "react";
 import type Decimal from "decimal.js";
 import {
-  ChevronRight, CircleAlert, CircleCheck, Coins, Layers, ListChecks, Package, Scale, ShieldAlert, ShieldCheck, TriangleAlert,
+  ChevronRight, CircleAlert, CircleCheck, Coins, Layers, ListChecks, Package, Scale, ShieldAlert, ShieldCheck, TriangleAlert, WandSparkles,
 } from "lucide-react";
 
-import type { GoldDrawdown, Lot, ValidationFinding, ValidationReport } from "../../types";
+import type { GoldDrawdown, HsnEntry, JewelleryType, Lot, ValidationFinding, ValidationReport } from "../../types";
 import { isBlocked } from "../../lib/validators";
+import { addonToReachFloor, valueAdditionFloor } from "../../lib/calculations";
 import { Card, Kpi, fmtInr, fmtNum, fmtUsd, plural } from "../ui";
 import { SkelRows } from "../Skeleton";
 
@@ -45,6 +46,9 @@ function CheckRow({ f }: { f: ValidationFinding }) {
 export function ReviewStep(props: {
   lots: Lot[]; totals: { usd: Decimal; inr: Decimal } | null;
   report: ValidationReport | null; ledger: Ledger | null; inrRate: string;
+  hsnTable: Record<JewelleryType, HsnEntry> | null;
+  /** One-click fix for a lot under the 7 % value-addition floor. */
+  onRaiseAddon: (lotNo: number) => void; busy: boolean;
 }) {
   const { lots, totals, report, ledger, inrRate } = props;
   const [showPassed, setShowPassed] = useState(false);
@@ -89,18 +93,22 @@ export function ReviewStep(props: {
       <div className="table-wrap cards">
         <table>
           <thead>
-            <tr><th>#</th><th>Description</th><th>HSN</th><th className="num">Pcs</th>
+            <tr><th>#</th><th>Description</th><th>HSN</th><th>Made</th><th className="num">Pcs</th>
               <th className="num">Gross g</th><th className="num">Net g</th><th className="num">Wastage</th><th className="num">Gold</th>
               <th className="num">Stones</th><th className="num">MFG</th><th className="num">Total USD</th><th className="num">Value add.</th></tr>
           </thead>
           <tbody>
             {lots.map((l) => {
               const t = l.totals!;
+              const floor = valueAdditionFloor(props.hsnTable?.[l.jewellery_type]);
+              const short = t.value_addition_ratio.lt(floor);
+              const delta = short ? addonToReachFloor(t, l.pieces.length, floor) : null;
               return (
                 <tr key={l.lot_no}>
                   <td data-label="Lot" className="strong">{l.lot_no}</td>
                   <td data-label="Description" className="wrap">{l.description}</td>
                   <td data-label="HSN" className="num">{l.hsn_code}</td>
+                  <td data-label="Made">{l.mode === "mechanized" ? "Mechanized" : "Handcrafted"}</td>
                   <td data-label="Pcs" className="num">{l.pieces.reduce((a, p) => a + p.qty, 0)}</td>
                   <td data-label="Gross g" className="num">{fmtNum(t.gross_wt, 3)}</td>
                   <td data-label="Net g" className="num">{fmtNum(t.net_wt, 3)}</td>
@@ -109,14 +117,22 @@ export function ReviewStep(props: {
                   <td data-label="Stones" className="num">{fmtNum(t.diamond_value_usd.add(t.stone_value_usd))}</td>
                   <td data-label="MFG" className="num">{fmtNum(t.mfg_cost_usd)}</td>
                   <td data-label="Total USD" className="num strong">{fmtNum(t.total_usd)}</td>
-                  <td data-label="Value add." className="num">{fmtNum(t.value_addition_ratio.mul(100), 2)}%</td>
+                  <td data-label="Value add." className="num">
+                    <span className={short ? "va-short" : undefined}>{fmtNum(t.value_addition_ratio.mul(100), 2)}%</span>
+                    {short && delta && (
+                      <button type="button" className="btn small va-fix" disabled={props.busy} onClick={() => props.onRaiseAddon(l.lot_no)}
+                              title={`Adds ${fmtUsd(delta)} to the MFG add-on of each of the lot's ${l.pieces.length} pieces`}>
+                        <WandSparkles size={14} /> Raise add-on to {fmtNum(floor.mul(100), 0)}%
+                      </button>
+                    )}
+                  </td>
                 </tr>
               );
             })}
           </tbody>
           <tfoot>
             <tr>
-              <td data-label="" colSpan={3}>Total</td>
+              <td data-label="" colSpan={4}>Total</td>
               <td data-label="Pcs" className="num">{pcs}</td>
               <td data-label="Gross g" className="num">{fmtNum(sum((l) => l.totals!.gross_wt), 3)}</td>
               <td data-label="Net g" className="num">{fmtNum(sum((l) => l.totals!.net_wt), 3)}</td>
