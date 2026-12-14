@@ -19,28 +19,41 @@ if (!url || !anonKey) {
   console.warn("Supabase env vars missing. Set VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY.");
 }
 
-const ROUTE_KEY = "sb-route";
 let routePromise: Promise<Route> | null = null;
+let probing: Promise<Route> | null = null;
 
-/** Direct or through /sb — probed on the first Supabase call, kept for this tab. */
-function route(): Promise<Route> {
-  routePromise ??= (async () => {
-    try {
-      const saved = sessionStorage.getItem(ROUTE_KEY);
-      if (saved === "direct" || saved === "proxy") return saved;
-    } catch { /* storage blocked: just probe */ }
+/** Ask the network now: directly if Supabase answers, else through /sb. */
+function probe(): Promise<Route> {
+  probing ??= (async () => {
     const r: Route = url && anonKey ? await pickRoute(url, location.origin, anonKey, (i, o) => window.fetch(i, o)) : "direct";
-    try { sessionStorage.setItem(ROUTE_KEY, r); } catch { /* fine */ }
     if (r === "proxy") console.info("Supabase isn't reachable directly on this network; using this site's /sb route.");
     return r;
-  })();
+  })().finally(() => { probing = null; });
+  return probing;
+}
+
+/** Direct or through /sb — probed on the first Supabase call of this page load
+ *  (not remembered across reloads: the device may be on another network). */
+function route(): Promise<Route> {
+  routePromise ??= probe();
+  return routePromise;
+}
+
+/** A direct request just failed at the network level: ask again, and stick to the answer. */
+function reroute(): Promise<Route> {
+  routePromise = probe();
   return routePromise;
 }
 
 export const supabase = createClient(url ?? "", anonKey ?? "", {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-  global: { fetch: routedFetch(url ?? "", location.origin, route, (i, o) => window.fetch(i, o)) },
+  global: { fetch: routedFetch(url ?? "", location.origin, route, (i, o) => window.fetch(i, o), reroute) },
 });
+
+/** "Failed to fetch" and its kin: the browser never reached the server. */
+export function isNetworkError(e: { name?: string; message?: string } | null | undefined): boolean {
+  return !!e && (/fetch/i.test(e.name ?? "") || /failed to fetch|networkerror|load failed|network request failed/i.test(e.message ?? ""));
+}
 
 /** A Supabase link (e.g. a signed download URL) that opens on this network. */
 export async function reachableUrl(link: string): Promise<string> {

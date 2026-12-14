@@ -43,14 +43,40 @@ export async function pickRoute(supabaseUrl: string, origin: string, apikey: str
   return "direct";
 }
 
+const urlOf = (input: RequestInfo | URL) => (typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+
+/** A request that can be sent again after a network failure without doing
+ *  anything twice: reads, and sign-in / token refresh. */
+export function safeToRepeat(input: RequestInfo | URL, init?: RequestInit): boolean {
+  const method = (init?.method ?? (typeof input === "object" && !(input instanceof URL) ? input.method : "GET")).toUpperCase();
+  return method === "GET" || method === "HEAD" || /\/auth\/v1\//.test(urlOf(input));
+}
+
 /** A fetch for createClient({ global: { fetch } }): every Supabase request goes
- *  the way `route()` settles on (asked once, then remembered by the caller). */
-export function routedFetch(supabaseUrl: string, origin: string, route: () => Promise<Route>, fetchFn: FetchFn): FetchFn {
-  return async (input, init) => {
-    if ((await route()) !== "proxy") return fetchFn(input, init);
+ *  the way `route()` settles on. When a direct request fails at the network
+ *  level ("Failed to fetch" — the device moved to a network that blocks
+ *  supabase.co, or the tab decided earlier on a network that didn't),
+ *  `reroute()` checks again; if only /sb answers, the request is sent again
+ *  through /sb when that is safe, and every later request goes that way. */
+export function routedFetch(
+  supabaseUrl: string, origin: string, route: () => Promise<Route>, fetchFn: FetchFn, reroute?: () => Promise<Route>,
+): FetchFn {
+  const send = (r: Route, input: RequestInfo | URL, init?: RequestInit) => {
+    if (r !== "proxy") return fetchFn(input, init);
     if (typeof input === "string") return fetchFn(viaProxy(input, supabaseUrl, origin), init);
     if (input instanceof URL) return fetchFn(viaProxy(input.href, supabaseUrl, origin), init);
     const moved = viaProxy(input.url, supabaseUrl, origin);
     return fetchFn(moved === input.url ? input : new Request(moved, input), init);
+  };
+  return async (input, init) => {
+    const r = await route();
+    try {
+      return await send(r, input, init);
+    } catch (e) {
+      // Only a network failure on the direct route is worth another look.
+      if (r !== "direct" || !reroute || !(e instanceof TypeError) || urlOf(input) === viaProxy(urlOf(input), supabaseUrl, origin)) throw e;
+      if ((await reroute()) !== "proxy" || !safeToRepeat(input, init)) throw e;
+      return send("proxy", input, init);
+    }
   };
 }

@@ -121,7 +121,7 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 101 tests (10 per-lot settings + 7 % rule, 4 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+- `npm test` — 103 tests (10 per-lot settings + 7 % rule, 6 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
   Script run in a node sandbox next to a made-up "other script" with the same
   global names, + 22 stone memo — all on made-up rows, plus SDJ-JB-060 checks
   against AR180110/111 and MEMO.xlsx that run when those files are present). Reconciled to the cent against three manual
@@ -294,9 +294,15 @@ npm run local-run -- <sj50.xls> [more.xls] [--ref <manual.xls> --ref-gross] [--o
   says "Failed to fetch" (a second device, Dec 2026). The build writes
   `dist/_redirects` with `/sb/*  <VITE_SUPABASE_URL>/:splat  200!` (vite.config.ts;
   Vite's dev server proxies /sb the same way). `src/supabase.ts` probes
-  `/auth/v1/health` once per tab: directly if Supabase answers, else every
-  request — and signed download links — go through `/sb`
-  (`src/lib/supabaseRoute.ts`). Normal networks are unchanged.
+  `/auth/v1/health` on the first call of each page load (not remembered
+  across reloads): directly if Supabase answers, else every request — and
+  signed download links — go through `/sb` (`src/lib/supabaseRoute.ts`).
+  If a direct request later fails with "Failed to fetch" (the device moved
+  to a blocking network — it happened again on 14 Dec 2026), it probes again,
+  switches to `/sb`, and re-sends the request when that is safe (reads,
+  sign-in / token refresh; never a write). Sign-in shows "Can't reach the
+  sign-in server" for network errors instead of "Failed to fetch".
+  Normal networks are unchanged.
 
 ## Testing against real data
 

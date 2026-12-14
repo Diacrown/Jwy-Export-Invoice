@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { pickRoute, routedFetch, viaProxy } from "../src/lib/supabaseRoute";
+import { pickRoute, routedFetch, safeToRepeat, viaProxy } from "../src/lib/supabaseRoute";
 
 const SB = "https://abcdefghijklmnop.supabase.co";
 const SITE = "https://invoices.example.test";
@@ -42,6 +42,43 @@ describe("Supabase /sb route", () => {
 
   it("gives up on a network that hangs instead of refusing", async () => {
     assert.equal(await pickRoute(SB, SITE, "k", fakeFetch({ direct: "hang", proxy: true }).fn, 50), "proxy");
+  });
+
+  it("switches to /sb when a direct request fails mid-session, and re-sends only what is safe", async () => {
+    let blocked = false;
+    const calls: string[] = [];
+    const fn = (input: RequestInfo | URL): Promise<Response> => {
+      const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(u);
+      if (blocked && u.startsWith(SB)) return Promise.reject(new TypeError("Failed to fetch"));
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    };
+    let current: "direct" | "proxy" = "direct";
+    let probes = 0;
+    const reroute = async () => { probes++; current = await pickRoute(SB, SITE, "k", fn); return current; };
+    const f = routedFetch(SB, SITE, async () => current, fn, reroute);
+
+    await f(`${SB}/rest/v1/invoices`);                                   // on a network that allows supabase.co
+    blocked = true;                                                       // the device moves to one that doesn't
+    const signIn = await f(`${SB}/auth/v1/token?grant_type=password`, { method: "POST", body: "{}" });
+    assert.equal(signIn.status, 200);
+    assert.equal(current, "proxy");
+    assert.equal(probes, 1);
+    assert.equal(calls.at(-1), `${SITE}/sb/auth/v1/token?grant_type=password`);
+    await f(`${SB}/rest/v1/invoices?select=id`);                          // later requests go straight to /sb
+    assert.equal(calls.at(-1), `${SITE}/sb/rest/v1/invoices?select=id`);
+
+    // A write that failed is not sent twice — the next one goes through /sb.
+    current = "direct";
+    await assert.rejects(f(`${SB}/rest/v1/invoices`, { method: "POST", body: "{}" }), /Failed to fetch/);
+    assert.equal(current, "proxy");
+    assert.equal(calls.filter((u) => u === `${SITE}/sb/rest/v1/invoices`).length, 0);
+  });
+
+  it("knows which requests are safe to send twice", () => {
+    assert.equal(safeToRepeat(`${SB}/rest/v1/x`), true);
+    assert.equal(safeToRepeat(`${SB}/rest/v1/x`, { method: "POST" }), false);
+    assert.equal(safeToRepeat(`${SB}/auth/v1/token?grant_type=password`, { method: "POST" }), true);
   });
 
   it("sends the client's requests the chosen way", async () => {

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Decimal from "decimal.js";
 import { ArrowLeft, ArrowRight, Calculator, Database, FileSearch, FileSpreadsheet, History, RotateCcw, ShieldCheck } from "lucide-react";
 
-import { supabase } from "./supabase";
+import { isNetworkError, supabase } from "./supabase";
 import type { AppSettings, Buyer, DiamondDetail, GoldDrawdown, HsnEntry, JewelleryType, Lot, MainWsRow, PerInvoiceInputs, Piece, ValidationReport } from "./types";
 import { loadAppSettings, loadHsnTable, loadLaborRates } from "./storage/settings";
 import { fetchAllBanks, fetchAllBuyers, fetchBank, fetchBuyer, lookupStone } from "./storage/lookups";
@@ -85,7 +85,12 @@ function AppInner() {
     setSignInBusy(true);
     const { error } = await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword });
     setSignInBusy(false);
-    if (error) toast.error("Sign-in failed", error.message);
+    if (!error) return;
+    if (isNetworkError(error)) {
+      toast.error("Can't reach the sign-in server", "This network didn't let the app through. Check the internet connection, reload the page and try again — your account is fine.");
+    } else {
+      toast.error("Sign-in failed", error.message);
+    }
   }
   const role = user?.app_metadata?.role ?? "viewer";
   const canEdit = role === "accounts" || role === "admin";
