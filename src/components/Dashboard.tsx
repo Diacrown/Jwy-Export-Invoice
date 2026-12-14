@@ -1,11 +1,12 @@
-/** Invoices — past invoices with totals, filters, download and void. */
+/** Invoices — past invoices with totals, filters, open, download, void and CSV export. */
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { Ban, Download, FilePlus2, Hash, ReceiptText, Search, Wallet } from "lucide-react";
+import { Ban, Download, FilePlus2, FileDown, FolderOpen, Hash, ReceiptText, Search, Wallet } from "lucide-react";
 import { supabase, reachableUrl, BUCKET_GENERATED } from "../supabase";
 import { useToast } from "./Toast";
 import { Empty, SkelRows } from "./Skeleton";
 import { Badge, ConfirmDialog, Kpi, fmtDate, fmtInr, fmtUsd, plural } from "./ui";
+import { invoicesCsv } from "../lib/csv";
 
 interface InvoiceRow {
   id: string;
@@ -21,8 +22,12 @@ interface InvoiceRow {
 const STATUS_TONE = { draft: undefined, generated: "navy", shipped: "ok", void: "bad" } as const;
 type StatusFilter = "" | InvoiceRow["status"];
 
-export function Dashboard(props: { onNew: () => void; hasDraft: boolean; canEdit: boolean }) {
-  const { onNew, hasDraft, canEdit } = props;
+export function Dashboard(props: {
+  onNew: () => void; hasDraft: boolean; canEdit: boolean;
+  /** Put a saved invoice back in the wizard to change and generate again. */
+  onOpen: (row: { id: string; exp_number: string }) => void; openBusy: boolean;
+}) {
+  const { onNew, hasDraft, canEdit, onOpen, openBusy } = props;
   const toast = useToast();
   const [rows, setRows] = useState<InvoiceRow[] | null>(null);
   const [filter, setFilter] = useState<{ q: string; status: StatusFilter; country: string }>({ q: "", status: "", country: "" });
@@ -83,6 +88,20 @@ export function Dashboard(props: { onNew: () => void; hasDraft: boolean; canEdit
     setVoiding(null);
   }
 
+  /** The invoices shown (search and filters applied) as a CSV for Excel. */
+  function exportCsv() {
+    const list = filtered ?? [];
+    if (!list.length) return;
+    const blob = new Blob([invoicesCsv(list)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Invoices ${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast.success("Exported", `${plural(list.length, "invoice")} to CSV.`);
+  }
+
   const newLabel = hasDraft ? "Continue invoice" : "New invoice";
   const head = (
     <div className="page-head">
@@ -138,6 +157,10 @@ export function Dashboard(props: { onNew: () => void; hasDraft: boolean; canEdit
             {countries.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         )}
+        <button className="btn small toolbar-end" onClick={exportCsv} disabled={!filtered?.length}
+                title="Download the invoices shown as a CSV for Excel">
+          <FileDown size={15} /> Export CSV
+        </button>
       </div>
 
       <div className="table-wrap cards">
@@ -156,6 +179,11 @@ export function Dashboard(props: { onNew: () => void; hasDraft: boolean; canEdit
                 <td data-label="INR" className="num">{r.totals_inr != null ? fmtInr(r.totals_inr) : "—"}</td>
                 <td data-label="">
                   <div className="row-actions">
+                    {r.status !== "void" && canEdit && (
+                      <button className="btn small" disabled={openBusy} onClick={() => onOpen(r)} title="Open it to change and generate again">
+                        <FolderOpen size={14} /> Open
+                      </button>
+                    )}
                     <button className="btn small" disabled={!r.generated_xlsx_path} onClick={() => download(r)}
                             title={r.generated_xlsx_path ? "Download the workbook" : "No file stored for this invoice"}>
                       <Download size={14} /> Download

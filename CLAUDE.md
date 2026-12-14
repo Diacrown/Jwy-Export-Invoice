@@ -106,7 +106,7 @@ docs/
 apps-script/                 InvoiceFeed.gs (sidebar HTML inside) — add as its OWN file in the Main File, never over Code.gs (README inside)
 scripts/local-run.ts         node runner: parse → compute → write xlsx, optional diff vs a manual workbook
 tests/                       node:test suites + helpers that read the real sample workbooks
-supabase/migrations/         run after schema.sql; 2026-11-23 adds the recovered business rules
+supabase/migrations/         run after schema.sql, in date order: 2026-11-23 recovered business rules; 2026-12-14 re-open columns (buyer's order no., lot made)
 .env.example                 the two Supabase keys to fill in locally
 netlify.toml                 build + security headers
 ```
@@ -121,7 +121,7 @@ SQL editor (the app keeps working without it, but Settings saves, the new
 invoice columns and bank addresses need it).
 
 Verified:
-- `npm test` — 103 tests (10 per-lot settings + 7 % rule, 6 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
+- `npm test` — 109 tests (3 re-open round trip, 3 invoices CSV, 10 per-lot settings + 7 % rule, 6 for the /sb Supabase route, 15 Main WS lookup + 33 Invoice Feed, incl. the Apps
   Script run in a node sandbox next to a made-up "other script" with the same
   global names, + 22 stone memo — all on made-up rows, plus SDJ-JB-060 checks
   against AR180110/111 and MEMO.xlsx that run when those files are present). Reconciled to the cent against three manual
@@ -221,18 +221,19 @@ labels swapped; C&F adds discount/commission instead of subtracting.
 | Invoice Feed | ✅ `apps-script/InvoiceFeed.gs` builds a cleaned one-shipment tab (job list / selection / filter, amber Check notes, CSV download); the app builds pieces from it (feed alone, or extras next to a packing list, unticked) with gross / net / labour fields and V17 "every piece has a gross weight". The first install (27 Nov 2026) replaced the Main File's own "📦 PO Actions" menu: its `onOpen` and other global names clashed with the sheet's scripts (removing it restored them). The script is now namespaced in `DCInvoiceFeed`, declares no `onOpen`, and wraps the sheet's existing `onOpen` to add a separate "🧾 Invoice Feed" menu after it. It must be the LAST file in the editor list. Installed in the real Main File as its own file (Dec 2026) |
 | Stone memo | ✅ optional MEMO.xlsx register or AR… returns (own box, or auto-moved from the packing-list box) fills empty USD/ct, grade, certificate and CVD/HPHT per studding row (rates shaded gold), splits a row the memo prices at several prices, notes carat / piece / certificate / lab-vs-natural mismatches and memos not booked back, lists pieces with no memo line and counts the memo's other jobs; SDJ-JB-060 + MEMO.xlsx → all 17 pieces with stones fully priced (the AR returns alone: 15) |
 | Lots | ✅ Details → Lots: per lot Handcrafted / Mechanized (printed on the invoice, sets the wastage ceiling), wastage % and a lot-wide labour rate with "apply to all lots"; V5 checks wastage against the lot's own ceiling; V6 enforces 7 % value addition with a one-click add-on fix on Review |
+| Re-open | ✅ Invoices → **Open** puts a saved invoice back in the wizard (Pieces step) with its details, pieces, stones, rates and lot settings (`storage/invoices.ts` loadInvoice → `components/steps/reopen.ts` restoreInvoice); figures that were automatic come back blank so they follow a change, typed ones stay; generating again replaces the save and keeps the stored packing-list file. Buyer's order no. and lot Handcrafted / Mechanized need `supabase/migrations/2026-12-14-reopen-invoices.sql` — without it saves skip those columns |
+| CSV export | ✅ Invoices → **Export CSV**: the rows shown (search and filters applied), amounts as numbers, ISO dates, formula-safe cells (`lib/csv.ts`) |
+| Loading | ✅ SheetJS + ExcelJS load on demand (prefetched on Upload / Review): the first download is ~580 KB instead of 1.9 MB |
 | Tests | ✅ `npm test` (node:test via tsx) |
 
 ## What to do next (priority order)
 
-1. Paste the real `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` into
-   `.env`, run the migration, `npm run dev`, and generate one real invoice
-   end-to-end against Supabase.
+1. Run `supabase/migrations/2026-12-14-reopen-invoices.sql` in the Supabase
+   SQL editor, then generate and re-open one real invoice on the live site.
 2. Get answers to the open items above.
 3. `npm run local-run -- <sj50.xls> [more.xls] --ref <manual.xls>` on the
    next real shipment to diff before Accounts switches over.
-4. Nice-to-have: dashboard CSV export; re-open a saved invoice for editing;
-   code-split the 1.7 MB bundle (SheetJS + ExcelJS) with dynamic import.
+4. Buyer's order no. per lot, once Accounts says which Swan column (open item 3d).
 
 ## Conventions
 

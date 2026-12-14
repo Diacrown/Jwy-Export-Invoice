@@ -1,9 +1,36 @@
 /** Invoice persistence: save (or re-save) a generated invoice, persist the
  *  files, keep the gold-purchase ledger and stones register up to date. */
-import type Decimal from "decimal.js";
+import Decimal from "decimal.js";
 import { supabase, reachableUrl, BUCKET_GENERATED, BUCKET_RAW_SJ50, BUCKET_VENDOR } from "../supabase";
-import type { GoldDrawdown, Lot, PerInvoiceInputs } from "../types";
+import type { DiamondDetail, GoldDrawdown, JewelleryType, Lot, LotMode, PerInvoiceInputs, Piece, StoneDetail } from "../types";
+import { lotKey } from "../lib/grouping";
 import { explainDbError } from "./settings";
+
+/** Columns added by supabase/migrations/2026-12-14-reopen-invoices.sql. Until
+ *  it is run, saves leave them out (and a re-opened invoice lacks them). */
+const REOPEN_COLUMNS = ["buyer_order_no", "buyer_order_date", "made"];
+let reopenColumnsMissing = false;
+
+const isMissingColumn = (e: { code?: string; message?: string } | null | undefined) =>
+  !!e && (e.code === "PGRST204" || e.code === "42703" || /column .* does not exist|Could not find the '.*' column/i.test(e.message ?? ""));
+
+function withoutReopenColumns<T extends Record<string, unknown>>(row: T): T {
+  if (!reopenColumnsMissing) return row;
+  const out = { ...row };
+  for (const c of REOPEN_COLUMNS) delete out[c];
+  return out;
+}
+
+/** Run a write; if the database lacks the re-open columns, run it again without them. */
+async function writeTolerant<T extends Record<string, unknown>, R>(row: T, write: (r: T) => PromiseLike<{ data: R; error: { code?: string; message?: string } | null }>): Promise<R> {
+  let res = await write(withoutReopenColumns(row));
+  if (res.error && isMissingColumn(res.error) && !reopenColumnsMissing && REOPEN_COLUMNS.some((c) => c in row)) {
+    reopenColumnsMissing = true;
+    res = await write(withoutReopenColumns(row));
+  }
+  if (res.error) throw explainDbError(res.error);
+  return res.data;
+}
 
 export interface SaveInvoiceArgs {
   inputs: PerInvoiceInputs;
@@ -86,6 +113,8 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
     port_of_loading_text: inputs.port_of_loading_text ?? null,
     terms_text: inputs.terms_text ?? null,
     preferential_agreement_text: inputs.preferential_agreement_text ?? null,
+    buyer_order_no: inputs.buyer_order_no ?? null,
+    buyer_order_date: inputs.buyer_order_date ?? null,
     gold_rate_usd_per_troy_oz: inputs.gold_rate_usd_per_troy_oz.toNumber(),
     gold_purity: inputs.gold_purity.toNumber(),
     gold_purchase_party: inputs.gold_purchase_party,
@@ -117,8 +146,7 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
       throw new Error(`${inputs.invoice_number} is already marked shipped; void it on the Dashboard before re-generating.`);
     }
     invoice_id = existing.id as string;
-    const { error } = await supabase.from("invoices").update(header).eq("id", invoice_id);
-    if (error) throw explainDbError(error);
+    await writeTolerant(header, (h) => supabase.from("invoices").update(h).eq("id", invoice_id));
     // children cascade from invoice_lots / invoice_pieces
     const delLots = await supabase.from("invoice_lots").delete().eq("invoice_id", invoice_id);
     if (delLots.error) throw explainDbError(delLots.error);
@@ -127,9 +155,8 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
     const delDraw = await supabase.from("gold_drawdowns").delete().eq("invoice_id", invoice_id);
     if (delDraw.error) throw explainDbError(delDraw.error);
   } else {
-    const { data, error } = await supabase.from("invoices").insert(header).select("id").single();
-    if (error) throw explainDbError(error);
-    invoice_id = data.id as string;
+    const data = await writeTolerant(header, (h) => supabase.from("invoices").insert(h).select("id").single());
+    invoice_id = (data as { id: string }).id;
   }
 
   // 2. Files
@@ -154,9 +181,12 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
   }
   const rawPath = rawPaths[0] ?? null;
   {
-    const { error } = await supabase.from("invoices").update({
-      raw_sj50_path: rawPath, vendor_sdjjb_path: vendorPath, generated_xlsx_path: genPath,
-    }).eq("id", invoice_id);
+    // A re-opened invoice is re-generated without its packing-list files: keep
+    // the ones stored by the first save instead of clearing them.
+    const paths: Record<string, string | null> = { generated_xlsx_path: genPath };
+    if (rawFiles.length) paths.raw_sj50_path = rawPath;
+    if (args.vendorFile) paths.vendor_sdjjb_path = vendorPath;
+    const { error } = await supabase.from("invoices").update(paths).eq("id", invoice_id);
     if (error) throw explainDbError(error);
   }
 
@@ -164,9 +194,10 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
   for (const lot of lots) {
     if (!lot.totals) continue;
     const t = lot.totals;
-    const { data: lotRow, error: lotErr } = await supabase.from("invoice_lots").insert({
+    const lotRow = await writeTolerant({
       invoice_id,
       lot_no: lot.lot_no,
+      made: lot.mode,
       kt: lot.kt, color: lot.color,
       jewellery_type: lot.jewellery_type,
       hsn_code: lot.hsn_code, description: lot.description,
@@ -180,8 +211,7 @@ export async function saveInvoice(args: SaveInvoiceArgs): Promise<SavedInvoice> 
       mfg_cost_usd: n2(t.mfg_cost_usd),
       total_usd: n2(t.total_usd),
       value_addition_ratio: Number(t.value_addition_ratio.toFixed(6)),
-    }).select("id").single();
-    if (lotErr) throw explainDbError(lotErr);
+    }, (row) => supabase.from("invoice_lots").insert(row).select("id").single()) as { id: string };
 
     for (let i = 0; i < lot.pieces.length; i++) {
       const p = lot.pieces[i];
@@ -300,4 +330,87 @@ export async function getGeneratedFileUrl(path: string): Promise<string> {
   const { data, error } = await supabase.storage.from(BUCKET_GENERATED).createSignedUrl(path, 60 * 60);
   if (error) throw error;
   return reachableUrl(data.signedUrl);
+}
+
+// ── re-opening a saved invoice ───────────────────────────────────────────────
+
+export interface SavedLot { lot_no: number; key: string; wastage_pct: Decimal; made: LotMode }
+export interface LoadedInvoice {
+  /** The invoices row as stored (rates, selections, texts, totals). */
+  header: Record<string, unknown>;
+  lots: SavedLot[];
+  /** Pieces as they were invoiced — labour, base lock and add-on as used then. */
+  pieces: Piece[];
+}
+
+type Row = Record<string, unknown>;
+const dec = (v: unknown) => new Decimal(String(v ?? 0));
+const decOrNull = (v: unknown) => (v === null || v === undefined || v === "" ? null : new Decimal(String(v)));
+const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+
+/** Everything needed to rebuild an invoice in the wizard. */
+export async function loadInvoice(id: string): Promise<LoadedInvoice> {
+  const { data: header, error } = await supabase.from("invoices").select("*").eq("id", id).single();
+  if (error) throw explainDbError(error);
+  const [lotsRes, piecesRes] = await Promise.all([
+    supabase.from("invoice_lots").select("*").eq("invoice_id", id).order("lot_no"),
+    supabase.from("invoice_pieces").select("*").eq("invoice_id", id),
+  ]);
+  if (lotsRes.error) throw explainDbError(lotsRes.error);
+  if (piecesRes.error) throw explainDbError(piecesRes.error);
+  const pieceRows = (piecesRes.data ?? []) as Row[];
+  const ids = pieceRows.map((r) => String(r.id));
+  const byPiece = async (table: string) => {
+    if (!ids.length) return [] as Row[];
+    const { data, error: e } = await supabase.from(table).select("*").in("piece_id", ids);
+    if (e) throw explainDbError(e);
+    return (data ?? []) as Row[];
+  };
+  const [diamonds, stones, tuning] = await Promise.all([byPiece("invoice_diamonds"), byPiece("invoice_stones"), byPiece("invoice_piece_tuning")]);
+  const group = (rows: Row[]) => {
+    const m = new Map<string, Row[]>();
+    for (const r of rows) m.set(String(r.piece_id), [...(m.get(String(r.piece_id)) ?? []), r]);
+    return m;
+  };
+  const dByPiece = group(diamonds);
+  const sByPiece = group(stones);
+  const tByPiece = new Map(tuning.map((t) => [String(t.piece_id), t]));
+
+  const pieces: Piece[] = pieceRows.map((r) => {
+    const t = tByPiece.get(String(r.id));
+    const ds: DiamondDetail[] = (dByPiece.get(String(r.id)) ?? []).map((d) => ({
+      shape: str(d.shape), pcs: Number(d.pcs ?? 0), cts: dec(d.cts),
+      certificate_no: (d.certificate_no as string | null) ?? null, origin: (d.origin as string | null) ?? null,
+      color_clarity: (d.color_clarity as string | null) ?? null, rate_usd_per_ct: decOrNull(d.rate_usd_per_ct),
+    }));
+    const ss: StoneDetail[] = (sByPiece.get(String(r.id)) ?? []).map((x) => ({
+      stone_type: str(x.stone_type), shape: (x.shape as string | null) ?? null, pcs: Number(x.pcs ?? 0), cts: dec(x.cts),
+      rate_usd_per_ct: decOrNull(x.rate_usd_per_ct),
+    }));
+    return {
+      stock_no: str(r.stock_no), cust_po: (r.cust_po as string | null) ?? null, cust_style_no: str(r.cust_style_no),
+      internal_style_no: (r.internal_style_no as string | null) ?? null, bag_no: (r.bag_no as string | null) ?? null,
+      kt_raw: str(r.kt_raw), color_raw: str(r.color_raw), size: (r.size as string | null) ?? null,
+      qty: Number(r.qty ?? 1), gross_wt: dec(r.gross_wt), net_wt_raw: decOrNull(r.net_wt_raw),
+      diamond_quality_code: (r.diamond_quality_code as string | null) ?? null, remarks: (r.remarks as string | null) ?? null,
+      item_category_raw: str(r.item_category_raw), region: (r.region as string | null) ?? null,
+      product_category: (r.product_category as string | null) ?? null,
+      labour_rate_inr_per_gm: decOrNull(r.labour_rate_inr_per_gm),
+      item: str(r.item), kt: str(r.kt), color: str(r.color), jewellery_type: r.jewellery_type as JewelleryType,
+      semi_mount: !!r.semi_mount, diamonds: ds, stones: ss,
+      base_gold_lock_usd: decOrNull(t?.base_gold_lock_usd), fixed_addon_usd: decOrNull(t?.fixed_addon_usd),
+      source: "Saved invoice",
+    };
+  });
+
+  // Each lot's key comes from its pieces (KT, type, semi-mount), as grouping makes it.
+  const keyOfLot = new Map<string, string>();
+  pieceRows.forEach((r, i) => { if (r.lot_id && !keyOfLot.has(String(r.lot_id))) keyOfLot.set(String(r.lot_id), lotKey(pieces[i])); });
+  const lots: SavedLot[] = ((lotsRes.data ?? []) as Row[])
+    .filter((l) => keyOfLot.has(String(l.id)))
+    .map((l) => ({
+      lot_no: Number(l.lot_no), key: keyOfLot.get(String(l.id))!, wastage_pct: dec(l.wastage_pct),
+      made: l.made === "mechanized" ? "mechanized" : "handcrafted",
+    }));
+  return { header: header as Row, lots, pieces };
 }

@@ -1,17 +1,14 @@
 /** Top-level app: auth gate, sidebar shell, the five-step invoice wizard, invoices list and settings. */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Decimal from "decimal.js";
-import { ArrowLeft, ArrowRight, Calculator, Database, FileSearch, FileSpreadsheet, History, RotateCcw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, Calculator, Database, FileSearch, FileSpreadsheet, FolderOpen, History, RotateCcw, ShieldCheck } from "lucide-react";
 
 import { isNetworkError, supabase } from "./supabase";
 import type { AppSettings, Buyer, DiamondDetail, GoldDrawdown, HsnEntry, JewelleryType, Lot, MainWsRow, PerInvoiceInputs, Piece, ValidationReport } from "./types";
 import { loadAppSettings, loadHsnTable, loadLaborRates } from "./storage/settings";
 import { fetchAllBanks, fetchAllBuyers, fetchBank, fetchBuyer, lookupStone } from "./storage/lookups";
-import { parsePackingLists } from "./parsers/sj50";
-import { parseMainWs } from "./parsers/mainws";
 import { suggestBuyer, type MainWsSummary } from "./lib/mainws";
 import { applyMainFile, isFeed } from "./lib/mainfeed";
-import { isStoneMemo, parseStoneMemo } from "./parsers/stonememo";
 import { applyStoneMemo, type StoneMemoSummary } from "./lib/stonememo";
 import { groupPiecesIntoLots } from "./lib/grouping";
 import {
@@ -19,8 +16,8 @@ import {
   withGrossRounded, DEFAULT_BASE_GOLD_LOCK_RATIO,
 } from "./lib/calculations";
 import { isBlocked, runAll } from "./lib/validators";
-import { generateXlsx } from "./generators/xlsx";
-import { loadGoldLedger, saveInvoice } from "./storage/invoices";
+import { loadGoldLedger, loadInvoice, saveInvoice } from "./storage/invoices";
+import { restoreInvoice } from "./components/steps/reopen";
 import { Dashboard } from "./components/Dashboard";
 import { Settings } from "./components/Settings";
 import { Sidebar, Stepper, type StepView, type View } from "./components/Shell";
@@ -37,6 +34,14 @@ import {
 } from "./components/steps/form";
 
 const NO_ERRORS: FormErrors = {};
+
+// The Excel code — SheetJS to read the files, ExcelJS to write the workbook —
+// is about 1.5 MB of the app. It loads when it is first needed (and is fetched
+// ahead in the background on the step that uses it), so sign-in and the
+// invoices list open quickly, even on a slow mobile connection.
+const excelReaders = () => Promise.all([import("./parsers/sj50"), import("./parsers/mainws"), import("./parsers/stonememo")])
+  .then(([sj50, mainws, stonememo]) => ({ ...sj50, ...mainws, ...stonememo }));
+const excelWriter = () => import("./generators/xlsx");
 
 const STEP_SUB: Record<Step, string> = {
   upload: "Start with the packing list from Swan — the Main File's Invoice Feed fills certificates, the stone memo fills the USD/ct rates.",
@@ -129,6 +134,9 @@ function AppInner() {
   const [result, setResult] = useState<GenerateResult | null>(null);
   const [pieceVersion, setPieceVersion] = useState(0);   // bump to re-seed uncontrolled inputs
   const [confirmReset, setConfirmReset] = useState(false);
+  /** A saved invoice to open once the clerk agrees to drop the one in progress. */
+  const [confirmOpen, setConfirmOpen] = useState<{ id: string; exp_number: string } | null>(null);
+  const [openBusy, setOpenBusy] = useState(false);
   // Main File "Main WS" tab (optional): certificates, centre-stone grades, ship-to.
   const [mainFile, setMainFileState] = useState<File | null>(null);
   const [mainRows, setMainRows] = useState<{ file: File; rows: MainWsRow[] } | null>(null);
@@ -160,6 +168,12 @@ function AppInner() {
 
   const go = useCallback((s: Step) => { setView("wizard"); setStep(s); }, []);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [view, step]);
+  // Fetch the Excel code in the background on the step that will need it.
+  useEffect(() => {
+    if (view !== "wizard") return;
+    if (step === "upload" || step === "pieces") excelReaders().catch(() => { /* retried when used */ });
+    if (step === "review" || step === "generate") excelWriter().catch(() => { /* retried when used */ });
+  }, [view, step]);
 
   // Any edit after a preview invalidates it
   const invalidate = useCallback(() => { setReport(null); setLots([]); setTotals(null); setResult(null); }, []);
@@ -175,6 +189,7 @@ function AppInner() {
 
   /** Price the stone rows from the stone memo: only empty cells, typed rates stay. */
   async function fillFromMemo(ps: Piece[], files: File[]): Promise<Piece[]> {
+    const { parseStoneMemo } = await excelReaders();
     const lines = (await Promise.all(files.map((f) => parseStoneMemo(f, f.name)))).flat();
     const { pieces: priced, summary } = applyStoneMemo(ps, lines);
     setMemoSummary(summary);
@@ -190,6 +205,7 @@ function AppInner() {
   async function loadMainRows(file: File): Promise<MainWsRow[]> {
     if (mainRows?.file === file) return mainRows.rows;
     if (file.size > MAX_MAIN_BYTES) throw new Error(`${file.name} is over 60 MB. Download just the Main WS tab as .csv instead.`);
+    const { parseMainWs } = await excelReaders();
     const rows = await parseMainWs(file, file.name);
     setMainRows({ file, rows });
     return rows;
@@ -233,6 +249,7 @@ function AppInner() {
       let packs = packFiles;
       let memos = memoFiles;
       if (packFiles.length) {
+        const { isStoneMemo } = await excelReaders();
         const isMemo = await Promise.all(packFiles.map((f) => isStoneMemo(f)));
         if (isMemo.some(Boolean)) {
           packs = packFiles.filter((_, i) => !isMemo[i]);
@@ -246,6 +263,7 @@ function AppInner() {
       if (!packs.length && !mainFile) throw new Error("Those files are stone memos — add Swan's packing list (or the Invoice Feed) too.");
       let parsed: Piece[] = [];
       if (packs.length) {
+        const { parsePackingLists } = await excelReaders();
         const res = await parsePackingLists(packs.map((f) => ({ file: f, name: f.name })));
         parsed = res.pieces;
         toast.success("Packing list read", `${plural(parsed.length, "piece")} from ${plural(packs.length, "file")}.`);
@@ -537,6 +555,7 @@ function AppInner() {
         fetchAllBuyers().catch(() => []), fetchAllBanks().catch(() => []),
       ]);
       if (ledger?.opening_gm != null && !inputs.gold_opening_stock_gm) inputs.gold_opening_stock_gm = new Decimal(ledger.opening_gm);
+      const { generateXlsx } = await excelWriter();
       const blob = await generateXlsx({
         settings, buyer, bank, buyers, banks, inputs,
         lots, totals_usd: totals.usd, totals_inr: totals.inr,
@@ -563,6 +582,34 @@ function AppInner() {
       errToast(e, "Generation failed");
     } finally {
       setGenerateBusy(false);
+    }
+  }
+
+  /** Invoices → Open: put a saved invoice back in the wizard to change and generate again. */
+  function requestOpen(row: { id: string; exp_number: string }) {
+    if (pieces.length && !result) setConfirmOpen(row);
+    else void openSaved(row);
+  }
+  async function openSaved(row: { id: string; exp_number: string }) {
+    if (!settings || !hsnTable) { toast.warn("Settings are still loading", "Try again in a moment."); return; }
+    setOpenBusy(true);
+    try {
+      const saved = await loadInvoice(row.id);
+      if (!saved.pieces.length) throw new Error(`${row.exp_number} has no pieces stored, so it can't be opened.`);
+      const { form: f, pieces: ps, status } = restoreInvoice(saved, { settings, hsnTable, laborRates, lockRatio });
+      setPieces(ps); setExcluded(new Set()); setPackFiles([]); setMemoFiles([]);
+      setMainSummary(null); setMemoSummary(null);
+      setForm(f); setShowErrors(false); setLedger(null);
+      setLots([]); setTotals(null); setReport(null); setResult(null);
+      setPieceVersion((v) => v + 1);
+      setConfirmOpen(null);
+      go("pieces");
+      toast.success(`Opened ${row.exp_number}`, `${plural(ps.length, "piece")} and the details as saved. Change what you need, then generate again — it replaces the saved invoice.`);
+      if (status === "shipped") toast.info("Marked shipped", "It can be checked and previewed, but not generated again while it is marked shipped.");
+    } catch (e) {
+      errToast(e, `Couldn't open ${row.exp_number}`);
+    } finally {
+      setOpenBusy(false);
     }
   }
 
@@ -742,7 +789,8 @@ function AppInner() {
       <main className="main">
         <div className="page">
           {view === "invoices" && (
-            <Dashboard canEdit={canEdit} hasDraft={pieces.length > 0} onNew={() => (pieces.length ? setView("wizard") : startNew())} />
+            <Dashboard canEdit={canEdit} hasDraft={pieces.length > 0} onNew={() => (pieces.length ? setView("wizard") : startNew())}
+                       onOpen={requestOpen} openBusy={openBusy} />
           )}
 
           {view === "settings" && (
@@ -802,6 +850,9 @@ function AppInner() {
       <ConfirmDialog open={confirmReset} icon={RotateCcw} title="Start a new invoice?"
                      body="This clears the loaded pieces, the rates you typed and the details form. Saved invoices are not affected."
                      confirmLabel="Start over" danger onConfirm={startNew} onCancel={() => setConfirmReset(false)} />
+      <ConfirmDialog open={!!confirmOpen} icon={FolderOpen} busy={openBusy} title={`Open ${confirmOpen?.exp_number ?? ""}?`}
+                     body="The invoice you're working on hasn't been generated yet. Opening this one clears its pieces and details."
+                     confirmLabel="Open invoice" onConfirm={() => confirmOpen && openSaved(confirmOpen)} onCancel={() => setConfirmOpen(null)} />
     </div>
   );
 }
